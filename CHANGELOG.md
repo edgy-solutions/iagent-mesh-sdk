@@ -6,6 +6,19 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## 0.9.29 — draft, unreleased
+
+### Added
+- `GraphManifest.capability` (`iagent_mesh/graph_manifest.py`): a required, non-blank field
+  declaring which Topaz-decided capability gates a verb, alongside `verb` in the same "mesh
+  verb" block. The loader refuses a row without one (`load_manifests` raises `ManifestError`
+  via pydantic's own required-field error) — per the architect's ruling that a graph manifest
+  declares a capability "the same way as everything else: a capability: field where the action
+  is declared, and the loader refuses one without it." Classified `REF_COSMETIC`: it gates who
+  may call the verb, same as `domains`, and does not change what the verb accepts or produces.
+  Unblocks invincible-agent PR #711 (Lane 1) once tagged and the pin moves — `finProgramBrief`
+  and `costLotCostingReview` then declare `program-finance` and `cost-analysis`.
+
 ## 0.9.26 — 2026-11-19
 
 ### Added
