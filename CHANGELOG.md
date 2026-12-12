@@ -6,7 +6,38 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## 0.9.29 — draft, unreleased
+## 0.9.30 — draft, unreleased
+
+### Added
+- `MeshVectors.fields` (`iagent_mesh/interfaces.py`): a collection-scoped read returning rows of
+  the new `VectorField(name, data_type)` model — what properties a vector collection declares,
+  and the vendor's own type string for each. Opens the adoption-to-zero conversion order per the
+  architect's ruling: `weaviate_expert` and `ontology_service` are named first in that order
+  specifically because both are blocked on this — today the only way either gets a collection's
+  filterable properties (to build `nominate`'s `metadata_filters`) is a direct call through the
+  Weaviate client (`fetch_weaviate_schema`), which is exactly the direct-store-client pattern the
+  conversion order exists to retire. `data_type` is deliberately the vendor's own string, not a
+  normalized enum — see `VectorField`'s docstring.
+- `MeshGraph.store_answers` / `MeshGraph.close` and `MeshVectors.store_answers` /
+  `MeshVectors.close` (`iagent_mesh/interfaces.py`): item 3 of the same ruling, named by
+  `invincible-agent/lane/sdk`'s 2026-12-11 packet — "a readiness read and close on both
+  protocols." Both take no `Initiator`: `store_answers` is a liveness probe of the
+  infrastructure, not a read on anyone's behalf (`outcome` is `answered`/`unreachable` only,
+  never `failed`/`empty`), and `close` is the first lifecycle method on either Protocol, typed
+  `-> None` rather than `MeshResult` because it is not a read at all. They replace
+  `ontology_service/main.py`'s bare, unguarded `verify_connectivity()` / `is_ready()` /
+  `driver.close()` / `client.close()` calls against each vendor client directly.
+
+### Changed
+- `MeshGraph.verbs_for` (`iagent_mesh/interfaces.py`): the docstring's "Scope of this widening"
+  paragraph and `compatibility` field row now declare all three legs ia-74 named, not LEG 1
+  (coverage) alone — LEG 2 (`compatibility == "referent"`: a required-slot referent covers
+  `subject`'s ancestor chain) and LEG 3 (`compatibility == "universal"`: the universal referent
+  set) are no longer reserved-but-unproduced. The signature does not move; this is a contract
+  widening on an existing implementation (`invincible-agent/lane/sdk`'s `Neo4jGraph.verbs_for`
+  folds the fleet's own three-leg Cypher), reviewed but not written by this lane. The `hops`
+  field's row is unchanged pending the architect's ruling on whether a LEG-3 row (no real
+  ancestor walk) reports the fleet's `10**6` sentinel or `None` — tracked, not yet closed.
 
 ### Added
 - `GraphManifest.capability` (`iagent_mesh/graph_manifest.py`): a required, non-blank field

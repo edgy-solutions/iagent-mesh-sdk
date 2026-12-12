@@ -223,6 +223,25 @@ class MeshGraphRemoteClient:
             {"initiator": initiator.model_dump(mode="json"), "mpn": mpn, "domain": domain},
         )
 
+    def store_answers(self) -> MeshResult:
+        """ADDED 2026-12-11, same route-per-method mapping as every other operation above.
+
+        **FLAGGED, not a fresh ruling on this method's narrower outcome contract.** The Protocol
+        docstring restricts this method to ``answered``/``unreachable`` only — never ``failed`` —
+        but ``_call`` passes through whatever outcome a gateway payload names, same as every
+        other method here. No live gateway has ever answered this route (module-level docstring),
+        so this gap is theoretical, not observed; it is not worth a bespoke mapping layer in a
+        module already marked for removal next minor.
+        """
+        return self._call("store_answers", {})
+
+    def close(self) -> None:
+        """A no-op. This client holds no connection of its own — the ``httpx.Client`` is
+        injected by the caller at construction (see ``__init__``) and remains theirs to close;
+        closing it here would be a surprising side effect on a client this instance never owned.
+        Safe to call any number of times, same as the Protocol requires."""
+        return None
+
 # `MeshGraphRemoteClient` is a structural implementation of `MeshGraph` (the Protocol is
 # `runtime_checkable`), but it is never declared `class MeshGraphRemoteClient(MeshGraph):` — a
 # Protocol is matched by shape, not inherited, the same discipline every other `MeshGraph`

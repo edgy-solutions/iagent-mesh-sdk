@@ -81,14 +81,32 @@ def test_the_read_interfaces_gained_NO_new_method():
     a concrete graph-backed client (v0.9.13). Still a read (it answers a question, writes
     nothing), so it is the same kind of widening `verbs_for`'s row-shape change was: the method
     SET pinned here moves because the ruling said so, not because the "never new methods" rule
-    was relaxed for writes."""
+    was relaxed for writes.
+
+    AMENDED AGAIN 2026-12-11, architect ruling, opening the adoption-to-zero conversion order:
+    `fields` joined `MeshVectors` so `weaviate_expert` and `ontology_service` can drop a direct
+    vendor-client call for schema introspection — named first in that order because both
+    conversions are blocked on it. Still a read (rows describe a collection's declared
+    properties, nothing is written), same kind of widening as `is_safety_critical`'s.
+
+    AMENDED A THIRD TIME 2026-12-11, same ruling, items 3 of 4: `store_answers` and `close`
+    joined BOTH `MeshGraph` and `MeshVectors` so `ontology_service` can drop a bare
+    `verify_connectivity()`/`is_ready()`/`driver.close()`/`client.close()` against each vendor
+    client. Neither writes; `store_answers` is a liveness read with no initiator (a probe of the
+    infrastructure, not a read on anyone's behalf) and `close` is the first lifecycle method on
+    either Protocol — not a read at all, hence `-> None` rather than `MeshResult`, which is why
+    it does not strain the "never new methods on the read interfaces" rule the same way a new
+    read would: the rule guards against a WRITE arriving disguised as a read, and shutdown is
+    neither."""
     assert {n for n in dir(MeshGraph) if not n.startswith("_") and n != "MODES"} == {
         "registry", "providers_for", "classes_with_a_verb", "data_assets_for",
         "edge", "path", "operable_subjects", "verbs_for", "ancestors", "is_safety_critical",
+        "store_answers", "close",
     }
     assert {n for n in dir(MeshOntology) if not n.startswith("_") and n != "MODES"} == {"ask", "construct"}
     assert {n for n in dir(MeshVectors) if not n.startswith("_") and n != "MODES"} == {
-        "embedding_model", "nominate", "collection_present",
+        "embedding_model", "nominate", "collection_present", "fields",
+        "store_answers", "close",
     }
 
 
