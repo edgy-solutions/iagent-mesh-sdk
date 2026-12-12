@@ -32,6 +32,7 @@ TWO_SLOTS = {
     "description": "One lot's cost under a rate vintage.",
     "input_uri": "http://invincible-agent/cost#ProductionLot",
     "output_uri": "http://invincible-agent/cost#LotCostingReview",
+    "capability": "cost-analysis",
     "arity": "single",
     "refusal": "fail",
     "slots": [

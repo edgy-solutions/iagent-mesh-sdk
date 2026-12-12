@@ -12,3 +12,6 @@ dist/
 # Session files (lane packets and handoffs) are PLACED, NEVER COMMITTED -- ruled 2026-11-12,
 # all repos. They stay local files under sessions/; see CLAUDE.md.
 sessions/
+
+# Per-person Claude Code permissions: machine-specific, never shared.
+.claude/settings.local.json

@@ -37,6 +37,7 @@ VALID = {
     "input_uri": "http://invincible-agent/fin#Program",
     "output_uri": "http://invincible-agent/mesh#StatefulSupportResponse",
     "domains": ["PROGRAM_FINANCE"],
+    "capability": "program-finance",
     "slots": [{
         "name": "program_id", "kind": "spoken-mandatory", "type": "string",
         "required": True, "referent": "http://invincible-agent/fin#Program",
@@ -83,6 +84,11 @@ def test_the_valid_row_is_accepted():
                                       "referent": "http://x#Y"}), "belongs on a SPOKEN slot"),
         ("an unmodelled field",
          lambda d: d.update(passthrough=True), "Extra inputs are not permitted"),
+        # the loader refuses a row with no declared capability — same discipline as `verb`
+        ("capability omitted",
+         lambda d: d.pop("capability"), "Field required"),
+        ("capability blank",
+         lambda d: d.update(capability=""), "at least 1 character"),
     ],
 )
 def test_each_refusal_fires_for_its_own_reason(label, mutate, expect):
@@ -320,7 +326,7 @@ def test_changing_a_COSMETIC_field_keeps_the_ref(field):
         "description": "entirely reworded, same contract", "synonyms": ["x"],
         "anti_synonyms": ["y"], "owner_persona": "COST_ANALYST", "domains": ["PRODUCTION_COST"],
         "cost_class": "low", "requires_human_approval": True, "timeout_s": 5.0,
-        "checkpointer": False,
+        "checkpointer": False, "capability": "cost-analysis",
     }
     assert field in alt, f"REF_COSMETIC names {field!r} with no perturbation here to prove it"
     assert manifest_ref(GraphManifest(**_row(**{field: alt[field]}))) == base, (
