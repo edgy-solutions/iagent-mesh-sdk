@@ -188,6 +188,13 @@ class GraphManifest(BaseModel):
     output_uri: str
     owner_persona: Optional[str] = None
     domains: list[str] = Field(default_factory=list)
+    #: WHICH TOPAZ-DECIDED CAPABILITY GATES THIS VERB. Declared the same way as everything else
+    #: here: a field where the action is declared, and the loader refuses a row without one —
+    #: `Field(...)` with no default, so a manifest that omits it fails at `load_manifests` rather
+    #: than registering a verb nobody can be refused for lacking. Mirrors `DirectCallStep` and
+    #: `DispatchFanoutStep` in `workflow_definition.py`, which require the same thing for the
+    #: same reason: a capability left to default is a capability nobody actually decided.
+    capability: str = Field(..., min_length=1)
     cost_class: Literal["low", "medium", "high"] = "medium"
     requires_human_approval: bool = False
     timeout_s: Optional[float] = None
@@ -299,6 +306,8 @@ REF_COSMETIC: dict[str, str] = {
     "anti_synonyms": "as synonyms.",
     "owner_persona": "who owns it operationally.",
     "domains": "entitlement scope, enforced at the gate rather than by the contract's identity.",
+    "capability": "same reasoning as domains: WHO may call this verb is Topaz's decision, "
+                  "enforced at the gate — it does not change what the verb accepts or produces.",
     "cost_class": "an operational hint to the dispatcher.",
     "requires_human_approval": "a dispatch-time policy, not part of the verb's shape.",
     "timeout_s": "an operational bound.",
