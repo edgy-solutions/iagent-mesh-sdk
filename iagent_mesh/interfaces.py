@@ -71,6 +71,7 @@ __all__ = [
     "MeshOntology",
     "ResolveInstanceRequest",
     "MeshVectors",
+    "VectorField",
     "MeshArtifacts",
     "DataRef",
     "MeshData",
@@ -399,6 +400,43 @@ class MeshGraph(Protocol):
         producer wiring — until then this method exists to be typed against, not called.
         """
 
+    def store_answers(self) -> MeshResult:
+        """Does the store itself answer right now? No initiator — this is not a read on anyone's
+        behalf, it is a liveness probe of the infrastructure, and what it reports has no person
+        attached to it.
+
+        **ASKED FOR BY NAME, 2026-12-11** — ``invincible-agent/lane/sdk``'s packet named it this
+        way: "I need one read per protocol that answers 'the store itself answers', with no
+        initiator." The live call site it replaces is a bare ``verify_connectivity()`` on the
+        Neo4j driver (``ontology_service/main.py``), run uncaught at startup and only kept from
+        crashing the process by the caller's own surrounding try/except.
+
+        **NEVER RAISES.** An implementation that lets the underlying driver's own exception
+        escape has reinvented exactly the thing this method exists to stop asking every caller
+        to guard against. ``outcome`` is ``answered`` (the store responded) or ``unreachable``
+        (it did not, for any reason — the implementation catches the driver's own exception and
+        reports this instead of propagating it). There is no ``failed``: :meth:`MeshResult.failed`
+        is for a query that was asked and raised, and a liveness probe that cannot be asked IS
+        the ``unreachable`` case, not a distinct one. There is no ``empty``: this is not a search,
+        there is nothing to find zero of. ``rows`` is always ``()`` — the whole answer is
+        ``outcome``.
+        """
+
+    def close(self) -> None:
+        """Best-effort shutdown of whatever connection this instance holds. No initiator, no
+        result — this is a lifecycle action, not a read, and ``MeshResult`` is for reads.
+
+        **ASKED FOR BY NAME, 2026-12-11**, alongside :meth:`store_answers` — the live call site
+        it replaces (``ontology_service/main.py``, app shutdown) is a bare, unguarded
+        ``driver.close()`` whose caller checks neither a return value nor an exception.
+
+        **NEVER RAISES, AND SAFE TO CALL MORE THAN ONCE.** Shutdown code that can itself fail is
+        a second failure mode layered on the first one being handled; an implementation swallows
+        the underlying driver's own close-time exception rather than letting shutdown become
+        something a caller must also guard. Calling this on an instance that was never opened,
+        or more than once, does nothing, not an error.
+        """
+
 
 @runtime_checkable
 class MeshOntology(Protocol):
@@ -720,6 +758,41 @@ MARKER_ASSERTS: tuple = ("model", "dimension")
 MARKER_DOES_NOT_ASSERT: tuple = ("currency",)
 
 
+class VectorField(BaseModel):
+    """One property a collection declares, as the SDK reports it — vendor-neutral, never a
+    vendor SDK's own config object handed through.
+
+    **MOTIVATING GAP, MEASURED:** `weaviate_expert`'s `fetch_weaviate_schema` imports the
+    Weaviate client directly, calls `collections.get(name).config.get()`, and walks
+    `config.properties` for `prop.name` / `prop.data_type.name` — building exactly this list, by
+    hand, through the vendor SDK, so an agent can see which metadata keys `nominate`'s
+    `metadata_filters` will accept. That is a provider-shaped read reaching around this
+    interface for information `MeshVectors` had no way to give it. `VectorField` is that
+    information, named once.
+
+    ``data_type`` IS THE VENDOR'S OWN STRING, NOT A NORMALIZED ENUM. Weaviate's `TEXT` and a
+    hypothetical other store's `varchar` describe the same filter shape differently, and
+    collapsing them into one vocabulary here would require this SDK to maintain a type mapping
+    for every provider it never promised to abstract. `metadata_filters` on `nominate` is already
+    untyped (`Mapping[str, object]`) — a caller matching a value against a declared type is
+    matching against what the store itself calls it, same as reading the vendor's own schema
+    page would show. Normalizing is left to a caller who needs it, with the provider name on
+    hand to decide how.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    data_type: str
+
+    @field_validator("name", "data_type")
+    @classmethod
+    def _present(cls, v: str) -> str:
+        if not v:
+            raise ValueError("must be non-empty")
+        return v
+
+
 @runtime_checkable
 class MeshVectors(Protocol):
     """Semantic lookup within a declared collection and domain.
@@ -858,6 +931,60 @@ class MeshVectors(Protocol):
         The guard that separates *nothing matched* from *nothing to match against* — two states
         a search alone reports identically, and the reason this is an operation rather than an
         implementation detail.
+        """
+
+    def fields(self, initiator: Initiator, *, collection: str) -> MeshResult:
+        """What properties does this collection declare, and what type is each?
+
+        **ADDED 2026-12-11, ARCHITECT RULING, OPENING THE adoption-to-zero CONVERSION ORDER**:
+        named first in that order because two conversions (`weaviate_expert`, `ontology_service`)
+        are blocked on it specifically — both need a collection's filterable properties to build
+        `nominate`'s `metadata_filters`, and today the only way to get that list is a direct
+        vendor-client call (see :class:`VectorField`'s docstring for the measured call site).
+        Without this method the conversion order itself is unsatisfiable: the gap has to close
+        before the engine that depends on it can drop its direct import.
+
+        Rows are :class:`VectorField`. **NOT A SCHEMA EDITOR** — this is the read half only;
+        nothing here creates, alters, or drops a property, which stays wherever the collection is
+        provisioned. **NOT `collection_present` WITH MORE DETAIL** — a collection can be present
+        with zero properties (freshly created, nothing ingested) or absent entirely, and those
+        are different `outcome`s a caller needs to tell apart: `collection_present` answers
+        *is there something to query*, this answers *what can a query filter on*, and a `nominate`
+        caller building `metadata_filters` needs the second question answered even when the first
+        is already known to be yes.
+
+        ``outcome`` follows the same four states as every other read: `answered` with the
+        property rows (possibly zero, for a collection that exists but declares none),
+        `unreachable` if the store cannot be asked, `failed` if asking it raised. There is no
+        `empty` here distinct from `answered` — a collection with no properties IS the answer, not
+        a degraded one, so it is `answered` with an empty `rows`.
+        """
+
+    def store_answers(self) -> MeshResult:
+        """Does the store itself answer right now? No initiator — this is not a read on anyone's
+        behalf, it is a liveness probe of the infrastructure, and what it reports has no person
+        attached to it. Same contract as :meth:`MeshGraph.store_answers`, sibling protocol,
+        same ask (``invincible-agent/lane/sdk``'s packet, 2026-12-11).
+
+        The live call site it replaces is a bare ``is_ready()`` on the Weaviate client
+        (``ontology_service/main.py``), polled as a gate before mesh registration.
+
+        **NEVER RAISES.** ``outcome`` is ``answered`` or ``unreachable``, never ``failed`` (a
+        liveness probe that cannot be asked IS the unreachable case) and never ``empty`` (there
+        is nothing to find zero of). ``rows`` is always ``()``.
+
+        **NOT A PRECEDENT-FREE ADDITION HERE** — :attr:`embedding_model` already has no
+        initiator; this is the second such method on this Protocol, the first on
+        :class:`MeshGraph`.
+        """
+
+    def close(self) -> None:
+        """Best-effort shutdown of whatever connection this instance holds. No initiator, no
+        result — a lifecycle action, not a read. Same contract as :meth:`MeshGraph.close`.
+
+        **NEVER RAISES, AND SAFE TO CALL MORE THAN ONCE.** The live call site it replaces is a
+        bare, unguarded ``client.close()`` at app shutdown whose caller checks neither a return
+        value nor an exception.
         """
 
 
