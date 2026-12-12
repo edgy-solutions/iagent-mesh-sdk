@@ -18,6 +18,15 @@ version field — it stays at the value it forked from until a release ceremony 
   Weaviate client (`fetch_weaviate_schema`), which is exactly the direct-store-client pattern the
   conversion order exists to retire. `data_type` is deliberately the vendor's own string, not a
   normalized enum — see `VectorField`'s docstring.
+- `MeshGraph.store_answers` / `MeshGraph.close` and `MeshVectors.store_answers` /
+  `MeshVectors.close` (`iagent_mesh/interfaces.py`): item 3 of the same ruling, named by
+  `invincible-agent/lane/sdk`'s 2026-12-11 packet — "a readiness read and close on both
+  protocols." Both take no `Initiator`: `store_answers` is a liveness probe of the
+  infrastructure, not a read on anyone's behalf (`outcome` is `answered`/`unreachable` only,
+  never `failed`/`empty`), and `close` is the first lifecycle method on either Protocol, typed
+  `-> None` rather than `MeshResult` because it is not a read at all. They replace
+  `ontology_service/main.py`'s bare, unguarded `verify_connectivity()` / `is_ready()` /
+  `driver.close()` / `client.close()` calls against each vendor client directly.
 
 ## 0.9.29 — 2026-12-11
 

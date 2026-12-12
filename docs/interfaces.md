@@ -256,6 +256,9 @@ would mint a surface whose only caller does not exist.
 | `operable_subjects(initiator, domain)` | Classes with at least one registered verb, domain-scoped and **visibility-filtered for this initiator** |
 | `verbs_for(initiator, subject, *, max_hops)` | Predicates that can operate on `subject`, walking the ancestor chain |
 | `ancestors(initiator, iri, *, max_hops)` | The `subClassOf` chain |
+| `is_safety_critical(initiator, *, mpn, domain)` | Is this part number safety-critical in this domain? Added 0.9.13, TYPE-ONLY — no implementation, no producer wired |
+| `store_answers()` | Does the store itself answer right now? No `initiator` — a liveness probe of the infrastructure, not a read on anyone's behalf. Added 0.9.30 |
+| `close()` | Best-effort shutdown of whatever connection this instance holds. No `initiator`, returns `None` — a lifecycle action, not a read. Added 0.9.30 |
 
 Two dispositions worth knowing as a caller:
 
@@ -391,6 +394,8 @@ ResolveInstanceRequest(
 | `nominate(initiator, *, collection, text, domains=(), limit=10, mode="vector_only", metadata_filters={})` | Candidate rows for a phrase |
 | `collection_present(initiator, *, collection)` | Is the collection there at all? |
 | `fields(initiator, *, collection)` | What properties does this collection declare, and what type is each? Rows are `VectorField(name, data_type)` |
+| `store_answers()` | Does the store itself answer right now? No `initiator` — same contract as `MeshGraph.store_answers`. Added 0.9.30 |
+| `close()` | Best-effort shutdown of whatever connection this instance holds. No `initiator`, returns `None`. Added 0.9.30 |
 
 **`collection_present` is an operation, not an implementation detail**, because a
 search alone reports *nothing matched* and *nothing to match against*
@@ -402,6 +407,18 @@ directly** to list a collection's filterable properties for building `nominate`'
 `VectorField.data_type` is the vendor's own type string, not a normalized enum — `nominate`'s
 `metadata_filters` is already untyped, so a caller matches against what the store itself calls
 the type, same as reading the vendor's schema page directly would show.
+
+**`store_answers` and `close` (0.9.30, on both `MeshGraph` and `MeshVectors`) close the gap
+that had `ontology_service` calling `is_ready()` / `verify_connectivity()` / `client.close()` /
+`driver.close()` directly against each vendor client** — a bare liveness probe used to gate mesh
+registration, and a bare, unguarded shutdown call at app exit. Named by
+`invincible-agent/lane/sdk`'s 2026-12-11 packet: "a readiness read and close on both protocols."
+Neither takes an `Initiator` — `store_answers` asks the infrastructure, not on anyone's behalf,
+and `close` is the first lifecycle method on either Protocol, which is why it returns `None`
+rather than `MeshResult`: `MeshResult` is for reads, and shutdown is not one. Both are specified
+to **never raise**: an implementation that lets the underlying driver's own exception escape a
+liveness probe or a close call has reinvented exactly the thing these methods exist to stop
+every caller from having to guard against.
 
 #### `domains` is a sequence, and that is load-bearing
 

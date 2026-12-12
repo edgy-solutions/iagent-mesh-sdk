@@ -400,6 +400,43 @@ class MeshGraph(Protocol):
         producer wiring — until then this method exists to be typed against, not called.
         """
 
+    def store_answers(self) -> MeshResult:
+        """Does the store itself answer right now? No initiator — this is not a read on anyone's
+        behalf, it is a liveness probe of the infrastructure, and what it reports has no person
+        attached to it.
+
+        **ASKED FOR BY NAME, 2026-12-11** — ``invincible-agent/lane/sdk``'s packet named it this
+        way: "I need one read per protocol that answers 'the store itself answers', with no
+        initiator." The live call site it replaces is a bare ``verify_connectivity()`` on the
+        Neo4j driver (``ontology_service/main.py``), run uncaught at startup and only kept from
+        crashing the process by the caller's own surrounding try/except.
+
+        **NEVER RAISES.** An implementation that lets the underlying driver's own exception
+        escape has reinvented exactly the thing this method exists to stop asking every caller
+        to guard against. ``outcome`` is ``answered`` (the store responded) or ``unreachable``
+        (it did not, for any reason — the implementation catches the driver's own exception and
+        reports this instead of propagating it). There is no ``failed``: :meth:`MeshResult.failed`
+        is for a query that was asked and raised, and a liveness probe that cannot be asked IS
+        the ``unreachable`` case, not a distinct one. There is no ``empty``: this is not a search,
+        there is nothing to find zero of. ``rows`` is always ``()`` — the whole answer is
+        ``outcome``.
+        """
+
+    def close(self) -> None:
+        """Best-effort shutdown of whatever connection this instance holds. No initiator, no
+        result — this is a lifecycle action, not a read, and ``MeshResult`` is for reads.
+
+        **ASKED FOR BY NAME, 2026-12-11**, alongside :meth:`store_answers` — the live call site
+        it replaces (``ontology_service/main.py``, app shutdown) is a bare, unguarded
+        ``driver.close()`` whose caller checks neither a return value nor an exception.
+
+        **NEVER RAISES, AND SAFE TO CALL MORE THAN ONCE.** Shutdown code that can itself fail is
+        a second failure mode layered on the first one being handled; an implementation swallows
+        the underlying driver's own close-time exception rather than letting shutdown become
+        something a caller must also guard. Calling this on an instance that was never opened,
+        or more than once, does nothing, not an error.
+        """
+
 
 @runtime_checkable
 class MeshOntology(Protocol):
@@ -921,6 +958,33 @@ class MeshVectors(Protocol):
         `unreachable` if the store cannot be asked, `failed` if asking it raised. There is no
         `empty` here distinct from `answered` — a collection with no properties IS the answer, not
         a degraded one, so it is `answered` with an empty `rows`.
+        """
+
+    def store_answers(self) -> MeshResult:
+        """Does the store itself answer right now? No initiator — this is not a read on anyone's
+        behalf, it is a liveness probe of the infrastructure, and what it reports has no person
+        attached to it. Same contract as :meth:`MeshGraph.store_answers`, sibling protocol,
+        same ask (``invincible-agent/lane/sdk``'s packet, 2026-12-11).
+
+        The live call site it replaces is a bare ``is_ready()`` on the Weaviate client
+        (``ontology_service/main.py``), polled as a gate before mesh registration.
+
+        **NEVER RAISES.** ``outcome`` is ``answered`` or ``unreachable``, never ``failed`` (a
+        liveness probe that cannot be asked IS the unreachable case) and never ``empty`` (there
+        is nothing to find zero of). ``rows`` is always ``()``.
+
+        **NOT A PRECEDENT-FREE ADDITION HERE** — :attr:`embedding_model` already has no
+        initiator; this is the second such method on this Protocol, the first on
+        :class:`MeshGraph`.
+        """
+
+    def close(self) -> None:
+        """Best-effort shutdown of whatever connection this instance holds. No initiator, no
+        result — a lifecycle action, not a read. Same contract as :meth:`MeshGraph.close`.
+
+        **NEVER RAISES, AND SAFE TO CALL MORE THAN ONCE.** The live call site it replaces is a
+        bare, unguarded ``client.close()`` at app shutdown whose caller checks neither a return
+        value nor an exception.
         """
 
 

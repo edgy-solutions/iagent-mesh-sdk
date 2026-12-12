@@ -421,6 +421,35 @@ def test_vector_field_is_vendor_neutral_and_requires_both_parts_non_empty():
         VectorField(name="doc_id", data_type="TEXT", indexed=True)  # extra="forbid"
 
 
+@pytest.mark.parametrize("protocol", [MeshGraph, MeshVectors])
+def test_store_answers_takes_no_initiator_and_returns_MeshResult(protocol):
+    """ADDED 2026-12-11, item 3 of the same ruling: a liveness probe of the infrastructure has
+    no person attached to it, so unlike every read above it takes no `Initiator` at all —
+    `embedding_model` is the only other no-initiator precedent on either Protocol."""
+    import inspect
+    from typing import get_type_hints
+
+    sig = inspect.signature(protocol.store_answers)
+    assert list(sig.parameters) == ["self"], (
+        "a liveness probe asks nothing of the caller, not even who they are"
+    )
+    hints = get_type_hints(protocol.store_answers)
+    assert hints["return"] is MeshResult
+
+
+@pytest.mark.parametrize("protocol", [MeshGraph, MeshVectors])
+def test_close_takes_no_initiator_and_returns_None(protocol):
+    """`close` is a lifecycle action, not a read — `MeshResult` is for reads, so this is typed
+    `-> None` instead, the first such method on either Protocol."""
+    import inspect
+    from typing import get_type_hints
+
+    sig = inspect.signature(protocol.close)
+    assert list(sig.parameters) == ["self"]
+    hints = get_type_hints(protocol.close)
+    assert hints["return"] is type(None)
+
+
 # ── the marker collection: a carrier that is OURS BY CONSTRUCTION ────────────────────────
 
 from iagent_mesh.conformance import check_embedding_contract, check_writer_marker  # noqa: E402
