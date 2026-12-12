@@ -7,12 +7,14 @@ writing into that tree from this lane could have collided with work in progress.
 
 ```bash
 cd /path/to/invincible-agent
-git apply --check docs/../../iagent-mesh-sdk/docs/outbound/*.patch   # dry run
-git apply         /path/to/iagent-mesh-sdk/docs/outbound/*.patch
+git apply --check /path/to/iagent-mesh-sdk/docs/outbound/<open-patch>.patch   # dry run
+git apply         /path/to/iagent-mesh-sdk/docs/outbound/<open-patch>.patch
 ```
 
-Both were verified with `git apply --check` against the live tree, and one was applied and
-reverted to confirm the result. A `trailing whitespace` warning on `blocked-on: ` is expected —
+Apply one open patch at a time, by name. A closed patch no longer applies, so `*.patch` fails.
+
+The first two patches below were verified with `git apply --check` when written, and one was
+applied and reverted to confirm the result. A `trailing whitespace` warning on `blocked-on: ` is expected —
 it matches the existing convention in these files.
 
 ## What each says, and why they differ
@@ -21,6 +23,8 @@ it matches the existing convention in these files.
 |---|---|
 | `sdk-blocking-sync-handlers.patch` | **status: closed.** Both rulings answered; all four acceptance criteria sealed. |
 | `sdk-discards-caller-identity.patch` | **status: UNCHANGED (open).** The SDK blocker is gone, but the item's own step 3 is in dag-tools and is not done. |
+| `2026-12-11-sdk-adoption-exclusion-list.patch` | **status: closed.** Applied by the invincible-agent lane as `a683ce6d`, now in its `master`, and since revised there (`18bbc878`). Kept as a record; do not apply. |
+| `2026-12-11-sdk-weaviatevectors-for-client-factory.patch` | **status: open.** Adds `WeaviateVectors.for_client(...)`. Not applied: `for_client` does not exist on invincible-agent `master`. `git apply --check` is clean at `d941160e` (2026-12-12). |
 
 ### Why the second one is not closed
 
@@ -43,7 +47,7 @@ Whether the packet closes at the SDK boundary or spans both repos is a scope rul
 `owner: human`. The SDK lane has no standing to make it, so the status is left alone and the
 question is put in `blocked-on:`.
 
-## The wake condition, in both patches
+## The wake condition, in the first two patches
 
 **`v0.4.0` (`09d7326`) is local — not pushed, not on `origin`, not on PyPI.** Every consumer
 still resolves `iagent-mesh @ git+...@v0.3.1`.
