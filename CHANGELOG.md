@@ -28,7 +28,16 @@ version field — it stays at the value it forked from until a release ceremony 
   `ontology_service/main.py`'s bare, unguarded `verify_connectivity()` / `is_ready()` /
   `driver.close()` / `client.close()` calls against each vendor client directly.
 
-## 0.9.29 — 2026-12-11
+### Changed
+- `MeshGraph.verbs_for` (`iagent_mesh/interfaces.py`): the docstring's "Scope of this widening"
+  paragraph and `compatibility` field row now declare all three legs ia-74 named, not LEG 1
+  (coverage) alone — LEG 2 (`compatibility == "referent"`: a required-slot referent covers
+  `subject`'s ancestor chain) and LEG 3 (`compatibility == "universal"`: the universal referent
+  set) are no longer reserved-but-unproduced. The signature does not move; this is a contract
+  widening on an existing implementation (`invincible-agent/lane/sdk`'s `Neo4jGraph.verbs_for`
+  folds the fleet's own three-leg Cypher), reviewed but not written by this lane. The `hops`
+  field's row is unchanged pending the architect's ruling on whether a LEG-3 row (no real
+  ancestor walk) reports the fleet's `10**6` sentinel or `None` — tracked, not yet closed.
 
 ### Added
 - `GraphManifest.capability` (`iagent_mesh/graph_manifest.py`): a required, non-blank field

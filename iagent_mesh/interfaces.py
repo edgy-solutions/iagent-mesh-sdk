@@ -355,21 +355,20 @@ class MeshGraph(Protocol):
         | ``cost_class`` | its registered cost class, or ``None`` |
         | ``requires_human_approval`` | declared at registration, never inferred |
         | ``hops`` | ancestor-chain distance from ``subject`` to the class that admitted this verb |
-        | ``compatibility`` | which rule admitted it — ``"subject"`` (operates on ``subject`` directly) today; a non-``"subject"`` value is reserved, not yet produced by this leg |
+        | ``compatibility`` | which rule admitted it — ``"subject"`` (LEG 1: operates on ``subject`` directly), ``"referent"`` (LEG 2: a required-slot referent covers ``subject``'s ancestor chain, not ``subject`` itself), or ``"universal"`` (LEG 3: the verb's required-slot referent is flagged universal — admitted regardless of ``subject``'s ancestor chain). No other value is produced |
         | ``slots`` | the verb's declared slot requirements, as the JSON string the route already carries them in — not decoded here |
         | ``arity`` | declared input cardinality (``"single"``/``"set"``/``"any"``), or ``None`` |
         | ``required_args`` | declared argument keys the verb cannot run without; empty means unconstrained |
 
-        **Scope of this widening, stated so it is not assumed wider than it is:** this is the ROW
-        shape only. ``verbs_for`` still walks exactly the ancestor chain it always has — what
-        ia-74 named LEG 1 (coverage). It does **not** add LEG 2 (a verb admitted because a
-        *referent* slot covers ``subject``, not ``subject`` itself) or LEG 3 (the universal
-        referent set, every subject's ``mesh:explain``), and it takes no new parameter for either.
-        Those stay future, unscoped work — ia-74's report measured LEG 2 adding verbs on 4 of
-        1070 subjects and found LEG 3 dead by construction (a service identity cannot reach it;
-        a design question for a person, not a lane fix), and today's order rules the row's shape,
-        not the walk's reach. A ``compatibility`` value other than ``"subject"`` is reserved for
-        whenever that ruling lands, not produced by this leg now.
+        **Scope of this widening, 2026-12-12 — LEGs 2 and 3 land:** ``verbs_for`` now answers all
+        three legs ia-74 named: LEG 1 (coverage — the ancestor-chain walk, unchanged), LEG 2 (a
+        verb admitted because a *referent* slot covers ``subject``'s ancestor chain, not
+        ``subject`` itself), and LEG 3 (the universal referent set, every subject's
+        ``mesh:explain``). The signature does not move — no new parameter for either leg, same as
+        the row-shape widening before it. This closes the gap the 2026-10-02 widening named as
+        future, unscoped work: ia-74's own measurement (LEG 2 adding verbs on 4 of 1070 subjects;
+        LEG 3 then judged dead by construction for a service identity) answered the row's shape,
+        not the walk's reach — this ruling answers the reach.
 
         No conformance arm exists yet for this method, or for any ``MeshGraph`` read — unlike
         ``MeshGraphWriter``, this Protocol has none today. Widening the row shape does not open
