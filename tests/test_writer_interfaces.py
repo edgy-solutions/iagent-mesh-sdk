@@ -81,14 +81,20 @@ def test_the_read_interfaces_gained_NO_new_method():
     a concrete graph-backed client (v0.9.13). Still a read (it answers a question, writes
     nothing), so it is the same kind of widening `verbs_for`'s row-shape change was: the method
     SET pinned here moves because the ruling said so, not because the "never new methods" rule
-    was relaxed for writes."""
+    was relaxed for writes.
+
+    AMENDED AGAIN 2026-12-11, architect ruling, opening the adoption-to-zero conversion order:
+    `fields` joined `MeshVectors` so `weaviate_expert` and `ontology_service` can drop a direct
+    vendor-client call for schema introspection — named first in that order because both
+    conversions are blocked on it. Still a read (rows describe a collection's declared
+    properties, nothing is written), same kind of widening as `is_safety_critical`'s."""
     assert {n for n in dir(MeshGraph) if not n.startswith("_") and n != "MODES"} == {
         "registry", "providers_for", "classes_with_a_verb", "data_assets_for",
         "edge", "path", "operable_subjects", "verbs_for", "ancestors", "is_safety_critical",
     }
     assert {n for n in dir(MeshOntology) if not n.startswith("_") and n != "MODES"} == {"ask", "construct"}
     assert {n for n in dir(MeshVectors) if not n.startswith("_") and n != "MODES"} == {
-        "embedding_model", "nominate", "collection_present",
+        "embedding_model", "nominate", "collection_present", "fields",
     }
 
 

@@ -26,6 +26,7 @@ from iagent_mesh.interfaces import (
     MeshVectors,
     ResolveInstanceRequest,
     ServiceIdentityRefused,
+    VectorField,
 )
 from iagent_mesh.results import MeshResult
 
@@ -381,6 +382,43 @@ def test_nominate_mode_parameter_is_distinct_from_result_mode_field():
     assert get_args(hints["mode"]) != MeshVectors.MODES, (
         "the request vocabulary and the report vocabulary must not be made to match"
     )
+
+
+def test_fields_is_a_collection_scoped_read_returning_MeshResult():
+    """ADDED 2026-12-11, opening the adoption-to-zero conversion order: `weaviate_expert` and
+    `ontology_service` both need a collection's declared properties to build `nominate`'s
+    `metadata_filters`, and neither can get that today without a direct vendor-client call.
+
+    Signature-level, same as the other `MeshVectors` arms above: `collection` is required and
+    keyword-only — positional-or-required would let a caller omit which collection they mean,
+    the same mistake `nominate`'s `collection` already refuses to allow.
+    """
+    import inspect
+    from typing import get_type_hints
+
+    sig = inspect.signature(MeshVectors.fields)
+    assert "collection" in sig.parameters
+    assert sig.parameters["collection"].kind == inspect.Parameter.KEYWORD_ONLY
+    assert sig.parameters["collection"].default is inspect.Parameter.empty, (
+        "there is no such thing as THE collection — a caller must name one"
+    )
+    hints = get_type_hints(MeshVectors.fields)
+    assert hints["return"] is MeshResult
+
+
+def test_vector_field_is_vendor_neutral_and_requires_both_parts_non_empty():
+    """`VectorField` carries the vendor's OWN `data_type` string rather than a normalized enum
+    (see the class docstring) — this only guards the parts every provider has: a name and a
+    declared type, neither of which means anything blank."""
+    row = VectorField(name="doc_id", data_type="TEXT")
+    assert row.name == "doc_id" and row.data_type == "TEXT"
+
+    with pytest.raises(ValueError):
+        VectorField(name="", data_type="TEXT")
+    with pytest.raises(ValueError):
+        VectorField(name="doc_id", data_type="")
+    with pytest.raises(ValueError):
+        VectorField(name="doc_id", data_type="TEXT", indexed=True)  # extra="forbid"
 
 
 # ── the marker collection: a carrier that is OURS BY CONSTRUCTION ────────────────────────

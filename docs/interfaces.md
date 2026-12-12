@@ -390,10 +390,18 @@ ResolveInstanceRequest(
 | `embedding_model` (property) | The model this implementation embeds with — part of the contract, asserted **at open** |
 | `nominate(initiator, *, collection, text, domains=(), limit=10, mode="vector_only", metadata_filters={})` | Candidate rows for a phrase |
 | `collection_present(initiator, *, collection)` | Is the collection there at all? |
+| `fields(initiator, *, collection)` | What properties does this collection declare, and what type is each? Rows are `VectorField(name, data_type)` |
 
 **`collection_present` is an operation, not an implementation detail**, because a
 search alone reports *nothing matched* and *nothing to match against*
 identically.
+
+**`fields` (0.9.30) closes the gap that had `weaviate_expert` calling the vendor client
+directly** to list a collection's filterable properties for building `nominate`'s
+`metadata_filters` (`weaviate_client.collections.get(name).config.get()`, walked by hand).
+`VectorField.data_type` is the vendor's own type string, not a normalized enum — `nominate`'s
+`metadata_filters` is already untyped, so a caller matches against what the store itself calls
+the type, same as reading the vendor's schema page directly would show.
 
 #### `domains` is a sequence, and that is load-bearing
 

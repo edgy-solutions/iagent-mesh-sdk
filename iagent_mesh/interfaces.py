@@ -71,6 +71,7 @@ __all__ = [
     "MeshOntology",
     "ResolveInstanceRequest",
     "MeshVectors",
+    "VectorField",
     "MeshArtifacts",
     "DataRef",
     "MeshData",
@@ -720,6 +721,41 @@ MARKER_ASSERTS: tuple = ("model", "dimension")
 MARKER_DOES_NOT_ASSERT: tuple = ("currency",)
 
 
+class VectorField(BaseModel):
+    """One property a collection declares, as the SDK reports it — vendor-neutral, never a
+    vendor SDK's own config object handed through.
+
+    **MOTIVATING GAP, MEASURED:** `weaviate_expert`'s `fetch_weaviate_schema` imports the
+    Weaviate client directly, calls `collections.get(name).config.get()`, and walks
+    `config.properties` for `prop.name` / `prop.data_type.name` — building exactly this list, by
+    hand, through the vendor SDK, so an agent can see which metadata keys `nominate`'s
+    `metadata_filters` will accept. That is a provider-shaped read reaching around this
+    interface for information `MeshVectors` had no way to give it. `VectorField` is that
+    information, named once.
+
+    ``data_type`` IS THE VENDOR'S OWN STRING, NOT A NORMALIZED ENUM. Weaviate's `TEXT` and a
+    hypothetical other store's `varchar` describe the same filter shape differently, and
+    collapsing them into one vocabulary here would require this SDK to maintain a type mapping
+    for every provider it never promised to abstract. `metadata_filters` on `nominate` is already
+    untyped (`Mapping[str, object]`) — a caller matching a value against a declared type is
+    matching against what the store itself calls it, same as reading the vendor's own schema
+    page would show. Normalizing is left to a caller who needs it, with the provider name on
+    hand to decide how.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    data_type: str
+
+    @field_validator("name", "data_type")
+    @classmethod
+    def _present(cls, v: str) -> str:
+        if not v:
+            raise ValueError("must be non-empty")
+        return v
+
+
 @runtime_checkable
 class MeshVectors(Protocol):
     """Semantic lookup within a declared collection and domain.
@@ -858,6 +894,33 @@ class MeshVectors(Protocol):
         The guard that separates *nothing matched* from *nothing to match against* — two states
         a search alone reports identically, and the reason this is an operation rather than an
         implementation detail.
+        """
+
+    def fields(self, initiator: Initiator, *, collection: str) -> MeshResult:
+        """What properties does this collection declare, and what type is each?
+
+        **ADDED 2026-12-11, ARCHITECT RULING, OPENING THE adoption-to-zero CONVERSION ORDER**:
+        named first in that order because two conversions (`weaviate_expert`, `ontology_service`)
+        are blocked on it specifically — both need a collection's filterable properties to build
+        `nominate`'s `metadata_filters`, and today the only way to get that list is a direct
+        vendor-client call (see :class:`VectorField`'s docstring for the measured call site).
+        Without this method the conversion order itself is unsatisfiable: the gap has to close
+        before the engine that depends on it can drop its direct import.
+
+        Rows are :class:`VectorField`. **NOT A SCHEMA EDITOR** — this is the read half only;
+        nothing here creates, alters, or drops a property, which stays wherever the collection is
+        provisioned. **NOT `collection_present` WITH MORE DETAIL** — a collection can be present
+        with zero properties (freshly created, nothing ingested) or absent entirely, and those
+        are different `outcome`s a caller needs to tell apart: `collection_present` answers
+        *is there something to query*, this answers *what can a query filter on*, and a `nominate`
+        caller building `metadata_filters` needs the second question answered even when the first
+        is already known to be yes.
+
+        ``outcome`` follows the same four states as every other read: `answered` with the
+        property rows (possibly zero, for a collection that exists but declares none),
+        `unreachable` if the store cannot be asked, `failed` if asking it raised. There is no
+        `empty` here distinct from `answered` — a collection with no properties IS the answer, not
+        a degraded one, so it is `answered` with an empty `rows`.
         """
 
 

@@ -6,7 +6,20 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## 0.9.29 — draft, unreleased
+## 0.9.30 — draft, unreleased
+
+### Added
+- `MeshVectors.fields` (`iagent_mesh/interfaces.py`): a collection-scoped read returning rows of
+  the new `VectorField(name, data_type)` model — what properties a vector collection declares,
+  and the vendor's own type string for each. Opens the adoption-to-zero conversion order per the
+  architect's ruling: `weaviate_expert` and `ontology_service` are named first in that order
+  specifically because both are blocked on this — today the only way either gets a collection's
+  filterable properties (to build `nominate`'s `metadata_filters`) is a direct call through the
+  Weaviate client (`fetch_weaviate_schema`), which is exactly the direct-store-client pattern the
+  conversion order exists to retire. `data_type` is deliberately the vendor's own string, not a
+  normalized enum — see `VectorField`'s docstring.
+
+## 0.9.29 — 2026-12-11
 
 ### Added
 - `GraphManifest.capability` (`iagent_mesh/graph_manifest.py`): a required, non-blank field
