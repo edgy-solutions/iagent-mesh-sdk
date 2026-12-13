@@ -40,6 +40,8 @@ version field — it stays at the value it forked from until a release ceremony 
   ancestor walk admitted it, and a sentinel is an adapter's internal ordering device that does
   not cross the wire. `invincible-agent`'s adapter still returns `10**6` until its own follow-up.
 
+## 0.9.29 — 2026-12-11 (tagged `v0.9.29`, merged to `master` at `0011a41`)
+
 ### Added
 - `GraphManifest.capability` (`iagent_mesh/graph_manifest.py`): a required, non-blank field
   declaring which Topaz-decided capability gates a verb, alongside `verb` in the same "mesh
