@@ -40,12 +40,15 @@ app = MeshTool(
 def run_investigation(data: InvestigationInput, caller: CallerIdentity) -> InvestigationOutput:
     # 1. Access Data Plane securely (Optional: define tools for your agent)
     #
-    #    ASK FOR `caller` AND PASS ITS SUBJECT. A bare `CortexDataClient()` here authorizes as
+    #    ASK FOR `caller` AND PASS ITS TOKEN AND ITS SUBJECT. A bare `CortexDataClient()` here authorizes as
     #    this tool's SERVICE identity, so every user of the agent would read the service's data
     #    — it returns rows and raises nothing, which is what makes it easy to ship. Drop the
     #    `caller` parameter only if your tool reads no per-user data.
     #
-    # client = CortexDataClient(originator_email=caller.require_authz_id())
+    # client = CortexDataClient(
+    #     jwt_token=caller.require_bearer_for_relay(),    # the person's own token
+    #     originator_email=caller.require_authz_id(),     # the same person, by name
+    # )
     # df = client.get_dataframe("urn:li:dataset:...").collect()   # blocking is fine: sync
     #                                                             # handlers run on a thread
 

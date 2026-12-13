@@ -34,6 +34,14 @@ version field — it stays at the value it forked from until a release ceremony 
   It records the accepted exposure and what has not been run against a real dashboard. Cross-linked from
   `docs/jupyter_guide.md` §4.
 
+### Changed
+- Every sample that builds a `CortexDataClient` for a person now sends that person's own token
+  (`jwt_token=caller.require_bearer_for_relay()`) beside the name: both guides, two docstrings and
+  two templates. Ruled 2026-12-13: anything acting for a signed-in person sends that person's
+  token, and a service that only names the person is refused. Existing handlers that pass the name
+  alone still run, and need the same change. `tests/test_samples_send_the_persons_token.py` keeps
+  the samples to it.
+
 ## 0.9.30 — draft, unreleased
 
 ### Added

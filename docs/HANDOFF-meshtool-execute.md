@@ -71,6 +71,9 @@
 > `CortexDataClient` takes a string subject, carried opaque, so employee-id deployments work
 > unchanged.
 >
+> **SUPERSEDED 2026-12-13 (architect):** the name alone is refused. Pass the person's own token with
+> it: `jwt_token=caller.require_bearer_for_relay()`. See `docs/jupyter_guide.md` §3.
+>
 > **UPDATED 2026-09-15 — the sentence here previously read "`caller=` was not adopted because
 > that parameter does not exist in dag-tools yet". IT NOW EXISTS.**
 > `test_cortex_data_client_contract.py` was watching dag-tools' real source for exactly that

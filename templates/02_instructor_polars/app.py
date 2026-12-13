@@ -42,7 +42,10 @@ app = MeshTool(
 #
 #     @app.execute()
 #     async def analyze(data: InventoryInput, caller: CallerIdentity) -> InventoryOutput:
-#         client = CortexDataClient(originator_email=caller.require_authz_id())
+#         client = CortexDataClient(
+#             jwt_token=caller.require_bearer_for_relay(),    # the person's own token
+#             originator_email=caller.require_authz_id(),     # the same person, by name
+#         )
 @app.execute(caller_scoped=False)
 async def analyze_inventory(data: InventoryInput) -> InventoryOutput:
     # A. Obey Data Gravity: Read Polars directly from MinIO using the Topaz token

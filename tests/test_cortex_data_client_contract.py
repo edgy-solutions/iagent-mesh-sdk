@@ -2,7 +2,9 @@
 
 The per-user read is a THREE-REPO path and every hop keys on the same opaque subject:
 
-    iagent-mesh-sdk   caller.require_authz_id()          <- USER_ENTITLEMENT_CLAIM off the JWT
+    iagent-mesh-sdk   caller.require_bearer_for_relay()  <- the person's own verified token
+                      caller.require_authz_id()          <- USER_ENTITLEMENT_CLAIM off the JWT
+    dag-tools         CortexDataClient(jwt_token=)        -> Authorization: Bearer
     dag-tools         CortexDataClient(originator_email=) -> header X-Originator-Email
     dag-tools gateway subject_gauge.entitlement_claim()   -> Topaz can_read subject
 
@@ -56,6 +58,13 @@ def test_the_parameter_the_sdk_targets_still_EXISTS():
     )
 
 
+def test_the_client_still_takes_the_persons_token():
+    """`jwt_token` is what proves the person. Without it the read is a service naming somebody."""
+    assert "jwt_token" in _init_kwargs(), (
+        "CortexDataClient no longer accepts `jwt_token` — every sample in docs/ is broken"
+    )
+
+
 def test_dag_tools_NOW_OFFERS_the_caller_object_and_the_bridge_is_owed_a_simplification():
     """THIS TRIPWIRE HAS FIRED. It replaces `test_the_client_still_takes_no_caller_object`.
 
@@ -70,7 +79,9 @@ def test_dag_tools_NOW_OFFERS_the_caller_object_and_the_bridge_is_owed_a_simplif
     dag-tools reverts `caller=`, this reds and the bridge migration below must not proceed.
 
     ── WHY THE SIMPLIFICATION IS WORTH DOING, and why it is not done here ──────────────────
-    The current bridge is `originator_email=caller.require_authz_id()`. It is SAFE, but the
+    The name half of the bridge is `originator_email=caller.require_authz_id()`. (Since 2026-12-13
+    the token half, `jwt_token=caller.require_bearer_for_relay()`, is required beside it, and
+    `caller=` does not replace it: it passes a name and no token.) The name half is safe, but the
     safety lives in the author remembering `require_`: the obvious-looking
     `originator_email=caller.authz_id` passes None, and None does not raise — it falls through
     dag-tools' rungs to the service identity (see transport_auth.py:284, which documents exactly

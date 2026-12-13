@@ -500,7 +500,10 @@ class MeshTool:
 
             @app.execute()
             def detect(data: AnomalyInput, caller: CallerIdentity) -> AnomalyOutput:
-                client = CortexDataClient(originator_email=caller.require_authz_id())
+                client = CortexDataClient(
+                    jwt_token=caller.require_bearer_for_relay(),
+                    originator_email=caller.require_authz_id(),
+                )
 
         WHY THE PARAMETER EXISTS. The transport-auth dependency computed a `CallerIdentity` and
         FastAPI threw it away (app-level dependency return values are discarded), so a handler

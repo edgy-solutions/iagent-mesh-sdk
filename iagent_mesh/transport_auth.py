@@ -347,7 +347,15 @@ class CallerIdentity:
 
         So the read path gets an accessor that CANNOT return `None`:
 
-            CortexDataClient(originator_email=caller.require_authz_id())
+            CortexDataClient(
+                jwt_token=caller.require_bearer_for_relay(),
+                originator_email=caller.require_authz_id(),
+            )
+
+        Pass both. This accessor NAMES the person and does not prove the token was verified: with
+        no verification key configured it returns an unverified name. A service that sends its own
+        token and only names a person is refused (architect, 2026-12-13);
+        :meth:`require_bearer_for_relay` is what proves the person.
 
         Raises `PermissionError` naming the reason — "absent", "invalid: ...", "no 'email' claim"
         — because which of those it was decides whether the fix is a caller that never minted, a
