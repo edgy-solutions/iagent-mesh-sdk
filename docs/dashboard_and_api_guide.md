@@ -1,10 +1,8 @@
 # DevEx Hub: Dashboard & API-Layer Authorization (DRAFT)
 
-> **Status: draft.** This guide documents a pattern the architect approved for write-up on
-> 2026-11-21; it has not shipped against a first real dashboard or API-layer instance yet. One
-> question central to the dashboard half — §3 below — is recorded as **open**, not answered.
-> Treat this as the current best answer, not a settled contract, until that question closes and
-> this notice is removed.
+> **Status: draft.** The pattern was approved for write-up on 2026-11-21, and the question of how
+> a dashboard login becomes a mesh token was ruled on 2026-12-12 (§3). **Nothing here has run
+> against a real dashboard, API layer or realm yet**; §3 lists what that leaves unproven.
 
 A notebook cell (see [`jupyter_guide.md`](jupyter_guide.md)) runs once, for one person, in one
 process the person themselves started — its `CallerIdentity` resolves once and the cell is done.
@@ -63,40 +61,99 @@ would carry, checked against the same `MESH_JWT_ACCEPTED_ISSUERS` / `AUDIENCES`.
 
 ## 3. Pattern for a dashboard tool
 
-A dashboard adds one real wrinkle the notebook and the bare API layer don't have: a human sits in
-a browser with their *own* login session against the dashboard (cookie, dashboard-issued session
-token), which is **not** the same object as a mesh bearer.
+A person signs in to a dashboard and their browser holds a cookie. The mesh does not accept
+cookies. It accepts a signed access token whose issuer and audience are on the deployment's
+accepted lists (`MESH_JWT_ACCEPTED_ISSUERS`, `MESH_JWT_ACCEPTED_AUDIENCES`).
 
-> **Open question — not answered here.** How does a dashboard's own session exchange for a mesh
-> bearer? Two shapes, neither decided:
->
-> - **(a)** the dashboard's login flow mints a mesh-accepted token itself (Keycloak/PingSSO
->   issues it directly; the dashboard just forwards the `Authorization` header it already has) —
->   keeps Topaz as the sole decider with zero new code.
-> - **(b)** the dashboard exchanges its own session for a short-lived mesh token via a
->   token-exchange call — more moving parts, needed only if the dashboard's own session issuer is
->   not already one of `MESH_JWT_ACCEPTED_ISSUERS`.
->
-> (a) is strictly simpler and is the leaning default unless something about a dashboard's actual
-> login stack rules it out. This needs confirmation against whichever dashboard is the first
-> real instance of this pattern — flagged for 74 / the architect, not assumed here.
+**The rule (architect, 2026-12-12): the dashboard signs people in through the mesh's own Keycloak
+realm, keeps the access token on its server side, and sends that token with each request.** There
+is no exchange step.
 
-Once a per-request bearer is in hand (by whichever answer that open question gets), each panel's
-own data fetch follows the identical per-user discipline:
+This does not conflict with the rule that a resource server never passes a token on. A resource
+server receives a token made out to itself. A dashboard is the client the person signed in to,
+and its token is made out to the mesh from the start.
+
+### Setting it up
+
+1. **Register the dashboard as its own client in the realm.** Give it an audience mapper, so its
+   access tokens carry an audience already on the accepted lists of the services it calls. The data
+   gateway keeps its own lists. Do not add a new audience to the lists for each dashboard.
+2. **Put the person's token on each request the dashboard serves.** Two ways:
+   - A sign-in proxy in front of the dashboard holds the session and sets `Authorization: Bearer ...`
+     on every request it forwards. `Depends(auth)` then works unchanged.
+   - The dashboard runs the login itself. The request then arrives with only a cookie, so the
+     dashboard's own middleware must look up the session's token and set the header before
+     `Depends(auth)` runs. The SDK has no helper for this.
+3. **Build the data client inside the request, with that person's token:**
 
 ```python
-@dashboard.panel("/panels/sample-metric")
+auth = make_transport_auth_dependency(component="sample-dashboard")
+
+@app.get("/panels/sample-metric")
 async def sample_metric_panel(caller: CallerIdentity = Depends(auth)):
-    client = CortexDataClient(originator_email=caller.require_authz_id())
+    client = CortexDataClient(
+        jwt_token=caller.require_bearer_for_relay(),
+        originator_email=caller.require_authz_id(),
+    )
     lf = client.get_dataframe(SAMPLE_DATASET_URN)
     ...
 ```
 
-**The invariant worth stating by name, because it's the shortcut a dashboard author is most
-likely to reach for:** one dashboard-wide client built at startup, reused across every viewer's
-panel, is the service-identity defect — the exact failure the notebook guide's §3 already warns
-against, just easier to fall into in a dashboard's longer-lived process. Always resolve the
-client per request, from `Depends(auth)`, never from a module-level instance.
+**Pass `jwt_token`.** Without it, `CortexDataClient` uses the dashboard's own service credentials
+and only names the person in a header. That is an asserted person, not a verified one, and it is
+refused for dashboards (see below). With it, an enforcing gateway reads the person from the token
+and refuses the request if `originator_email` names anyone else.
+
+**Never build one client at startup and share it between viewers.** Every viewer would then read as
+whoever, or whatever, that client was built for. This is the service-identity defect from the
+notebook guide's §3, and a long-lived dashboard process makes it easier to fall into.
+
+### Five conditions
+
+1. **Use the access token only, and hold it on the server.** Never use the ID token. Never put a
+   token in browser storage, a log or a URL.
+2. **Renew the token when it is used.** If renewal fails, the person signs in again; the dashboard
+   never falls back to its own service identity. A long-lived connection (a websocket, for example)
+   must re-check expiry itself, because its header was read only once, when it connected.
+3. **Run with `REQUIRE_TRANSPORT_AUTH` on.** The default posture refuses nothing. With no
+   verification key configured it even fills in `authz_id` from an unverified token, and
+   `require_authz_id()` does not catch that.
+4. **Check that the dashboard client's tokens carry the claim that names the person.** Which claim
+   that is differs by deployment (`USER_ENTITLEMENT_CLAIM`).
+5. **Keep the access token's lifetime short.** The realm sets it, not the dashboard.
+
+### Accepted exposure: one token reaches every engine
+
+A token made out to the shared audience works at **every** engine that accepts that audience, not
+only the ones the dashboard calls. **A compromised dashboard can act as its signed-in users,
+anywhere on the mesh those users may go, until their tokens expire.** This exposure is accepted and
+recorded, not solved. The short lifetime in condition 5 limits how long a stolen token works. It
+does not help while an attacker still controls the dashboard and can renew tokens.
+
+### When this pattern does not fit
+
+- **The dashboard's users sign in to a different realm.** This is still open (ADR-0060, question B).
+  Such a dashboard needs its own ruling before it is built.
+- **The dashboard's token must not be valid at the mesh directly**, for example because an outside
+  party runs it. Exchanging the token (RFC 8693) is reserved for this case. It is not built.
+- **The dashboard calls as a service and names the person in a field.** Refused. It replaces a
+  verified person with an asserted one.
+
+### Not yet run
+
+This section comes from reading code and rulings. None of the following has been tried against a
+real dashboard or realm:
+
+- signing in through the realm, and the audience mapper putting the accepted audience in the token;
+- the person's claim appearing in a dashboard client's tokens;
+- either way of getting the token onto the request, through a proxy or the dashboard's middleware;
+- renewal, failed renewal, and expiry on a long-lived connection;
+- the panel above reading data through a gateway that enforces verified identity.
+
+One known gap against condition 1: for Postgres sources, when the broker returns no password,
+`CortexDataClient` puts the token it was given into the database connection string as the password.
+That is a token in a URL. Until that changes in dag-tools, confirm that the broker returns
+credentials for the Postgres sources your dashboard reads.
 
 ## 4. Relaying onward from a panel or route
 
@@ -109,7 +166,8 @@ handler does with it when it must relay onward.
 
 ## 5. Open questions, recorded rather than decided
 
-1. **The session-exchange question in §3** — the central open item in this guide.
+1. **A dashboard whose users sign in to a different realm** (ADR-0060, question B). It needs its own
+   ruling before it is built; see §3.
 2. **Does an API layer need its own `component=` convention** for
    `make_transport_auth_dependency`, distinct from a mesh node's, so the exempt-probe-path gauge
    and the posture logs can tell "API layer" traffic apart from "mesh node" traffic? Likely yes,

@@ -28,9 +28,10 @@ version field — it stays at the value it forked from until a release ceremony 
     question, not decided here). See `sessions/2026-11-20-proposal-sdk-carries-verified-bearer-
     for-relay.md` for the full proposal and its remaining open items.
 - `docs/dashboard_and_api_guide.md` (draft) — the dashboard/API-layer authorization pattern,
-  converted from proposal to guide per the architect's 2026-11-21 instruction. States explicitly,
-  as an **open question**, how a dashboard's own browser-session login exchanges for a mesh-
-  accepted bearer — two candidate shapes recorded, neither decided. Cross-linked from
+  converted from proposal to guide per the architect's 2026-11-21 instruction. Section 3 states
+  the architect's 2026-12-12 ruling: a dashboard signs people in through the mesh's own realm,
+  keeps the access token on its server side and sends it with each request, under five conditions.
+  It records the accepted exposure and what has not been run against a real dashboard. Cross-linked from
   `docs/jupyter_guide.md` §4.
 
 ## 0.9.30 — draft, unreleased
