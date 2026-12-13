@@ -354,7 +354,7 @@ class MeshGraph(Protocol):
         | ``domains`` | the domains it is scoped to; empty means domain-agnostic |
         | ``cost_class`` | its registered cost class, or ``None`` |
         | ``requires_human_approval`` | declared at registration, never inferred |
-        | ``hops`` | ancestor-chain distance from ``subject`` to the class that admitted this verb |
+        | ``hops`` | ancestor-chain distance from ``subject`` to the class that admitted this verb, or ``None`` for a LEG-3 row (``compatibility == "universal"``): no ancestor walk admitted it, so it has no distance. Never ``0`` and never a sentinel |
         | ``compatibility`` | which rule admitted it — ``"subject"`` (LEG 1: operates on ``subject`` directly), ``"referent"`` (LEG 2: a required-slot referent covers ``subject``'s ancestor chain, not ``subject`` itself), or ``"universal"`` (LEG 3: the verb's required-slot referent is flagged universal — admitted regardless of ``subject``'s ancestor chain). No other value is produced |
         | ``slots`` | the verb's declared slot requirements, as the JSON string the route already carries them in — not decoded here |
         | ``arity`` | declared input cardinality (``"single"``/``"set"``/``"any"``), or ``None`` |
