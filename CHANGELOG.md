@@ -6,7 +6,7 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## 0.9.30 — draft, unreleased
+## 0.9.30 — released 2026-12-12 (tagged `v0.9.30`, merged to `master` at `c1f73ac`)
 
 ### Added
 - `MeshVectors.fields` (`iagent_mesh/interfaces.py`): a collection-scoped read returning rows of
