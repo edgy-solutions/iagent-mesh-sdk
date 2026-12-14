@@ -72,8 +72,11 @@ version field — it stays at the value it forked from until a release ceremony 
   set) are no longer reserved-but-unproduced. The signature does not move; this is a contract
   widening on an existing implementation (`invincible-agent/lane/sdk`'s `Neo4jGraph.verbs_for`
   folds the fleet's own three-leg Cypher), reviewed but not written by this lane. The `hops`
-  field's row is unchanged pending the architect's ruling on whether a LEG-3 row (no real
-  ancestor walk) reports the fleet's `10**6` sentinel or `None` — tracked, not yet closed.
+  field's row now says a LEG-3 row reports `None`, per the architect's 2026-12-12 ruling: no
+  ancestor walk admitted it, and a sentinel is an adapter's internal ordering device that does
+  not cross the wire. `invincible-agent`'s adapter still returns `10**6` until its own follow-up.
+
+## 0.9.29 — 2026-12-11 (tagged `v0.9.29`, merged to `master` at `0011a41`)
 
 ### Added
 - `GraphManifest.capability` (`iagent_mesh/graph_manifest.py`): a required, non-blank field

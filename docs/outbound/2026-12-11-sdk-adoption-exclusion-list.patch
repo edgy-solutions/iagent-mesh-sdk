@@ -1,0 +1,112 @@
+diff --git a/src/iagent_pure/store_client_census.py b/src/iagent_pure/store_client_census.py
+index c0163895d..3c1ba6ff0 100644
+--- a/src/iagent_pure/store_client_census.py
++++ b/src/iagent_pure/store_client_census.py
+@@ -48,11 +48,31 @@ BFF_ROW = "bff-orchestrator"
+ # Only the engines and the orchestrator side are counted; scripts/ and setup/ are operator tools.
+ ROOTS = (("agent_fleet",), ("src", "iagent"))
+ 
++# Ruled 2026-12-11 (architect, via Chris): the adoption-to-zero target excludes the SDK's own
++# provider adapters -- a file that implements MeshGraph/MeshVectors is required to construct the
++# vendor client directly; that is the adapter's job, not a bypass. Growing this list changes what
++# "zero" means, so it needs its own ruling each time -- test_the_exclusion_list_needs_a_ruling
++# pins it to a literal copy; update that copy together with any change here.
++PROVIDER_ADAPTER_EXCLUSIONS: dict[str, str] = {
++    "mesh_writers/": (
++        "directory of SDK writer-protocol implementations (MeshGraphWriter, MeshVectorsWriter) "
++        "-- required to construct the vendor client by design"
++    ),
++    "mesh_graph.py": "implements MeshGraph by wrapping the vendor graph driver directly",
++    "mesh_vectors.py": "implements MeshVectors by wrapping the vendor vector client directly",
++}
++
+ 
+ def _excluded(parts: tuple[str, ...]) -> bool:
+     return any(p in EXCLUDED_DIRS or p.startswith(".venv") for p in parts)
+ 
+ 
++def _is_provider_adapter(rel: Path) -> bool:
++    if rel.name in PROVIDER_ADAPTER_EXCLUSIONS:
++        return True
++    return any(part + "/" in PROVIDER_ADAPTER_EXCLUSIONS for part in rel.parts[:-1])
++
++
+ def engine_of(rel: Path) -> str:
+     parts = rel.parts
+     if parts[0] == "agent_fleet" and len(parts) > 2:
+@@ -104,7 +124,7 @@ def findings(root: Path) -> list[tuple[str, str, str, str, int]]:
+     paths = [p for r in ROOTS if root.joinpath(*r).is_dir() for p in root.joinpath(*r).rglob("*.py")]
+     for p in sorted(paths):
+         rel = p.relative_to(root)
+-        if _excluded(rel.parts[:-1]):
++        if _excluded(rel.parts[:-1]) or _is_provider_adapter(rel):
+             continue
+         for surface, kind, line in scan_file(p):
+             res.append((engine_of(rel), surface, kind, rel.as_posix(), line))
+diff --git a/tests/sdk_adoption/test_direct_store_clients_only_fall.py b/tests/sdk_adoption/test_direct_store_clients_only_fall.py
+index 5f84c126c..96193efce 100644
+--- a/tests/sdk_adoption/test_direct_store_clients_only_fall.py
++++ b/tests/sdk_adoption/test_direct_store_clients_only_fall.py
+@@ -11,7 +11,7 @@ from __future__ import annotations
+ import json
+ from pathlib import Path
+ 
+-from iagent_pure.store_client_census import census, findings
++from iagent_pure.store_client_census import PROVIDER_ADAPTER_EXCLUSIONS, census, findings
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+ BASELINE = json.loads((Path(__file__).parent / "direct_store_baseline.json").read_text("utf-8"))
+@@ -53,6 +53,32 @@ def test_a_fall_lowers_the_baseline():
+                       + "\n".join(fell))
+ 
+ 
++def test_the_exclusion_list_needs_a_ruling():
++    """Ruled 2026-12-11: these three patterns -- and only these -- are provider adapters, not
++    bypasses. Growing this dict changes what "zero" means, so a new entry must change this literal
++    copy too, which means it was deliberate and reviewed, not a quiet side effect of some other
++    PR."""
++    assert PROVIDER_ADAPTER_EXCLUSIONS == {
++        "mesh_writers/": (
++            "directory of SDK writer-protocol implementations (MeshGraphWriter, "
++            "MeshVectorsWriter) -- required to construct the vendor client by design"
++        ),
++        "mesh_graph.py": "implements MeshGraph by wrapping the vendor graph driver directly",
++        "mesh_vectors.py": "implements MeshVectors by wrapping the vendor vector client directly",
++    }
++
++
++def test_provider_adapters_are_excluded_from_the_census(tmp_path):
++    eng = tmp_path / "agent_fleet" / "eng"
++    writers = eng / "mesh_writers"
++    writers.mkdir(parents=True)
++    (writers / "neo4j_graph.py").write_text("import neo4j\n", "utf-8")
++    (eng / "mesh_graph.py").write_text("import neo4j\n", "utf-8")
++    (eng / "mesh_vectors.py").write_text("import weaviate\n", "utf-8")
++    (eng / "main.py").write_text("import neo4j\n", "utf-8")
++    assert census(tmp_path) == {"eng": {"graph": {"imports": 1, "constructions": 0}}}
++
++
+ def test_the_detector_counts_each_pattern_and_ignores_prose(tmp_path):
+     eng = tmp_path / "agent_fleet" / "eng"
+     eng.mkdir(parents=True)
+diff --git a/tests/sdk_adoption/direct_store_baseline.json b/tests/sdk_adoption/direct_store_baseline.json
+index d0734cb37..2cd052133 100644
+--- a/tests/sdk_adoption/direct_store_baseline.json
++++ b/tests/sdk_adoption/direct_store_baseline.json
+@@ -1,6 +1,6 @@
+ {
+   "rule": "direct store-client count per engine and surface may only fall; lower it with --write",
+-  "generated_from": "e2c03799df59fab650a475fbefc5e84736bde91a",
++  "generated_from": "55c720ef637a1d77f88d6b587252b6b9f9d52a21",
+   "counts": {
+     "bff-orchestrator": {
+       "graph": {
+@@ -40,7 +40,7 @@
+     },
+     "utils": {
+       "vector": {
+-        "imports": 6,
++        "imports": 4,
+         "constructions": 1
+       }
+     },
