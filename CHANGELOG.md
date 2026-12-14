@@ -6,7 +6,7 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## Unreleased — draft PR #19, no version assigned
+## Unreleased — no version assigned
 
 ### Added
 - `CallerIdentity` (`iagent_mesh/transport_auth.py`) gains `require_bearer_for_relay()` — the
@@ -15,8 +15,7 @@ version field — it stays at the value it forked from until a release ceremony 
   captured from the request it received" to another registered provider endpoint, under the
   proposal's four conditions: relayed only for that one request, never logged, never stored, and
   refused as an expired session (not served as an anonymous answer) if the token has expired
-  since verification. Architect-approved to build as a draft PR on 2026-11-21; explicitly **no
-  release** — this stays a draft until a separate go-ahead.
+  since verification.
   - New private `_relay_bearer` slot on `CallerIdentity`, populated ONLY on `verify_bearer()`'s
     fully-verified branch — never on an OBSERVE-admitted unverified caller.
   - New `_bearer_is_expired()` helper (`transport_auth.py`) decodes the already-signature-
@@ -25,8 +24,7 @@ version field — it stays at the value it forked from until a release ceremony 
   - Does NOT build: a registered-provider-endpoints registry (none exists in this SDK yet — the
     predicate graph registers what a tool *offers*, not what it may *call*), the outbound relay
     call itself (stays the calling tool's own code), or a declared relay posture convention (open
-    question, not decided here). See `sessions/2026-11-20-proposal-sdk-carries-verified-bearer-
-    for-relay.md` for the full proposal and its remaining open items.
+    question, not decided here).
 - `docs/dashboard_and_api_guide.md` (draft) — the dashboard/API-layer authorization pattern,
   converted from proposal to guide per the architect's 2026-11-21 instruction. Section 3 states
   the architect's 2026-12-12 ruling: a dashboard signs people in through the mesh's own realm,

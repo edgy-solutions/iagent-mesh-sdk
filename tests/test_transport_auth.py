@@ -456,7 +456,7 @@ def test_the_diagnostic_header_can_never_authorize(monkeypatch):
     assert r.status_code == 401, "a claimed status must never substitute for a token"
 
 
-# --- the relay bearer (0.9.28) -----------------------------------------------
+# --- the relay bearer --------------------------------------------------------
 # The durable, generic form of a ruling first built Engine-O-specific: a verified caller's own
 # bearer, carried for relay to another registered provider for this one request — never logged,
 # never stored, same-request-only. See `CallerIdentity.require_bearer_for_relay()`.
@@ -473,7 +473,7 @@ def test_verified_caller_can_relay_its_own_bearer(monkeypatch):
 
 def test_absent_caller_refuses_to_relay():
     c = ta.verify_bearer(None)
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="no verified bearer"):
         c.require_bearer_for_relay()
 
 
@@ -484,8 +484,35 @@ def test_unverified_caller_refuses_to_relay():
     tok = jwt.encode({"email": "svc:impostor"}, "k", algorithm="HS256")
     c = ta.verify_bearer(tok)
     assert c.verified is False  # control: this IS the OBSERVE-admitted branch under test
-    with pytest.raises(PermissionError):
+    assert c._relay_bearer is None, "an unverified result must not keep the token at all"
+    with pytest.raises(PermissionError, match="no verified bearer"):
         c.require_bearer_for_relay()
+
+
+def test_an_unverified_caller_HOLDING_a_live_token_is_refused_as_unverified():
+    """The `verified` check on its own. `verify_bearer` never builds this caller, so without it
+    here the check could be deleted and the missing token would still be refused, as expired."""
+    jwt = pytest.importorskip("jwt")
+    tok = jwt.encode(_claims(), _PRIVATE_PEM, algorithm="RS256")
+    assert ta._bearer_is_expired(tok) is False  # control: nothing but `verified` can refuse it
+    caller = ta.CallerIdentity("svc:x", False, "no-verification-key", _relay_bearer=tok)
+    with pytest.raises(PermissionError, match="no verified bearer"):
+        caller.require_bearer_for_relay()
+
+
+def test_a_verified_caller_with_no_token_is_refused_as_having_none():
+    """The missing-token check on its own, for a caller built directly."""
+    caller = ta.CallerIdentity("svc:x", True, "verified")
+    with pytest.raises(PermissionError, match="no verified bearer"):
+        caller.require_bearer_for_relay()
+
+
+def test_a_token_whose_expiry_cannot_be_read_counts_as_expired():
+    jwt = pytest.importorskip("jwt")
+    claims = _claims()
+    del claims["exp"]
+    assert ta._bearer_is_expired(jwt.encode(claims, _PRIVATE_PEM, algorithm="RS256")) is True
+    assert ta._bearer_is_expired("not-a-token") is True
 
 
 def test_require_bearer_for_relay_refuses_a_bearer_that_expired_since_verification():
@@ -497,7 +524,7 @@ def test_require_bearer_for_relay_refuses_a_bearer_that_expired_since_verificati
     jwt = pytest.importorskip("jwt")
     tok = jwt.encode(_claims(exp=int(time.time()) - 1), _PRIVATE_PEM, algorithm="RS256")
     caller = ta.CallerIdentity("svc:supervisor", True, "verified", _relay_bearer=tok)
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="has expired"):
         caller.require_bearer_for_relay()
 
 

@@ -289,7 +289,7 @@ class CallerIdentity:
         """The caller's own verified bearer, to relay to ANOTHER registered provider endpoint
         for THIS request only — or a loud refusal.
 
-        0.9.28, the durable form of a ruling first built Engine-O-specific: a provider that
+        The durable form of a ruling first built Engine-O-specific: a provider that
         cannot answer its own request in-process may relay "the person's own verified bearer,
         captured from the request it received" to another registered provider, under four
         conditions — relayed only to a registered endpoint, for that one request; never logged;
