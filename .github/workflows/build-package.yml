@@ -93,7 +93,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          files: dist/*
+          # Named by type, not `dist/*`: `uv build` writes a `.gitignore` into `dist/`, and that
+          # glob attached it to the 0.9.29 and 0.9.30 Releases as `default.gitignore`.
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
           generate_release_notes: true
           fail_on_unmatched_files: true
 

@@ -40,7 +40,7 @@ version field — it stays at the value it forked from until a release ceremony 
   alone still run, and need the same change. `tests/test_samples_send_the_persons_token.py` keeps
   the samples to it.
 
-## 0.9.30 — draft, unreleased
+## 0.9.30 — released 2026-12-12 (tagged `v0.9.30`, merged to `master` at `c1f73ac`)
 
 ### Added
 - `MeshVectors.fields` (`iagent_mesh/interfaces.py`): a collection-scoped read returning rows of
