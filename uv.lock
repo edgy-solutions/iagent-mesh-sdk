@@ -1186,7 +1186,7 @@ wheels = [
 
 [[package]]
 name = "iagent-mesh"
-version = "0.9.30"
+version = "0.9.31"
 source = { editable = "." }
 dependencies = [
     { name = "acryl-datahub" },

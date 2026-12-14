@@ -257,7 +257,7 @@ would mint a surface whose only caller does not exist.
 | `verbs_for(initiator, subject, *, max_hops)` | Predicates that can operate on `subject`, walking the ancestor chain |
 | `ancestors(initiator, iri, *, max_hops)` | The `subClassOf` chain |
 | `is_safety_critical(initiator, *, mpn, domain)` | Is this part number safety-critical in this domain? Added 0.9.13, TYPE-ONLY — no implementation, no producer wired |
-| `store_answers()` | Does the store itself answer right now? No `initiator` — a liveness probe of the infrastructure, not a read on anyone's behalf. Added 0.9.30 |
+| `store_answers()` | Does the store itself answer right now? No `initiator` — a liveness probe of the infrastructure, not a read on anyone's behalf. `answered` with one acknowledgement row, or `unreachable`. Added 0.9.30, corrected 0.9.31 |
 | `close()` | Best-effort shutdown of whatever connection this instance holds. No `initiator`, returns `None` — a lifecycle action, not a read. Added 0.9.30 |
 
 Two dispositions worth knowing as a caller:
@@ -394,7 +394,7 @@ ResolveInstanceRequest(
 | `nominate(initiator, *, collection, text, domains=(), limit=10, mode="vector_only", metadata_filters={})` | Candidate rows for a phrase |
 | `collection_present(initiator, *, collection)` | Is the collection there at all? |
 | `fields(initiator, *, collection)` | What properties does this collection declare, and what type is each? Rows are `VectorField(name, data_type)` |
-| `store_answers()` | Does the store itself answer right now? No `initiator` — same contract as `MeshGraph.store_answers`. Added 0.9.30 |
+| `store_answers()` | Does the store itself answer right now? No `initiator` — same contract as `MeshGraph.store_answers`. Added 0.9.30, corrected 0.9.31 |
 | `close()` | Best-effort shutdown of whatever connection this instance holds. No `initiator`, returns `None`. Added 0.9.30 |
 
 **`collection_present` is an operation, not an implementation detail**, because a
@@ -408,6 +408,29 @@ directly** to list a collection's filterable properties for building `nominate`'
 `metadata_filters` is already untyped, so a caller matches against what the store itself calls
 the type, same as reading the vendor's schema page directly would show.
 
+What `fields` returns, corrected in 0.9.31:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | the collection exists and declares properties | one or more `VectorField` | none |
+| `empty` | the collection exists and declares no properties | none | none |
+| `failed` | there is no such collection | none | required, and it names the collection |
+| `failed` | the store was asked and raised | none | required |
+| `unreachable` | the store could not be asked | none | required |
+
+An absent collection is `failed` because `empty` is a successful answer about a collection that
+is there. A caller that must branch on absence asks `collection_present`; it does not parse
+`detail`.
+
+What `collection_present` returns:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | the collection exists | exactly one acknowledgement row, `{"collection": <name>, "present": True}` | none |
+| `empty` | the store was asked, and there is no such collection | none | none |
+| `failed` | the store was asked and raised | none | required |
+| `unreachable` | the store could not be asked | none | required |
+
 **`store_answers` and `close` (0.9.30, on both `MeshGraph` and `MeshVectors`) close the gap
 that had `ontology_service` calling `is_ready()` / `verify_connectivity()` / `client.close()` /
 `driver.close()` directly against each vendor client** — a bare liveness probe used to gate mesh
@@ -419,6 +442,17 @@ rather than `MeshResult`: `MeshResult` is for reads, and shutdown is not one. Bo
 to **never raise**: an implementation that lets the underlying driver's own exception escape a
 liveness probe or a close call has reinvented exactly the thing these methods exist to stop
 every caller from having to guard against.
+
+What `store_answers` returns, on both Protocols, corrected in 0.9.31:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | the store responded | exactly one acknowledgement row, `{"answers": True}` | none |
+| `unreachable` | it did not, for any reason | none | required |
+
+**A successful call with nothing to list returns `answered` with exactly one acknowledgement
+row.** `MeshResult` refuses `answered` with no rows, and that rule has no exception for a probe.
+The row carries no information; a caller reads `outcome`.
 
 #### `domains` is a sequence, and that is load-bearing
 

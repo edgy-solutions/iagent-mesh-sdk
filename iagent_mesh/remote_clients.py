@@ -227,11 +227,16 @@ class MeshGraphRemoteClient:
         """ADDED 2026-12-11, same route-per-method mapping as every other operation above.
 
         **FLAGGED, not a fresh ruling on this method's narrower outcome contract.** The Protocol
-        docstring restricts this method to ``answered``/``unreachable`` only — never ``failed`` —
+        docstring restricts this method to ``answered`` (with exactly one acknowledgement row)
+        and ``unreachable`` — never ``failed`` —
         but ``_call`` passes through whatever outcome a gateway payload names, same as every
         other method here. No live gateway has ever answered this route (module-level docstring),
         so this gap is theoretical, not observed; it is not worth a bespoke mapping layer in a
         module already marked for removal next minor.
+
+        A gateway that sends ``answered`` with no rows does not fit :class:`MeshResult`, and
+        ``_call`` reports it as ``unreachable`` — so a route built to 0.9.30's text would have
+        made a healthy store read as down. The row is required.
         """
         return self._call("store_answers", {})
 

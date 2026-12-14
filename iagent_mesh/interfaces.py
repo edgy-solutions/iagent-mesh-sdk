@@ -422,8 +422,17 @@ class MeshGraph(Protocol):
         reports this instead of propagating it). There is no ``failed``: :meth:`MeshResult.failed`
         is for a query that was asked and raised, and a liveness probe that cannot be asked IS
         the ``unreachable`` case, not a distinct one. There is no ``empty``: this is not a search,
-        there is nothing to find zero of. ``rows`` is always ``()`` — the whole answer is
-        ``outcome``.
+        there is nothing to find zero of.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the store responded | exactly one acknowledgement row, ``{"answers": True}`` | none |
+        | ``unreachable`` | it did not, for any reason | none | required |
+
+        **CORRECTED IN 0.9.31.** 0.9.30 said ``rows`` is always ``()``, which :class:`MeshResult`
+        refuses on ``answered``: an implementation that followed the text raised on every healthy
+        store. The acknowledgement row is there because the type requires a row. It carries no
+        information, so a caller reads ``outcome`` and never the row.
         """
 
     def close(self) -> None:
@@ -935,6 +944,13 @@ class MeshVectors(Protocol):
         The guard that separates *nothing matched* from *nothing to match against* — two states
         a search alone reports identically, and the reason this is an operation rather than an
         implementation detail.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the collection exists | exactly one acknowledgement row, ``{"collection": <name>, "present": True}`` | none |
+        | ``empty`` | the store was asked, and there is no such collection | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
         """
 
     def fields(self, initiator: Initiator, *, collection: str) -> MeshResult:
@@ -957,11 +973,24 @@ class MeshVectors(Protocol):
         caller building `metadata_filters` needs the second question answered even when the first
         is already known to be yes.
 
-        ``outcome`` follows the same four states as every other read: `answered` with the
-        property rows (possibly zero, for a collection that exists but declares none),
-        `unreachable` if the store cannot be asked, `failed` if asking it raised. There is no
-        `empty` here distinct from `answered` — a collection with no properties IS the answer, not
-        a degraded one, so it is `answered` with an empty `rows`.
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the collection exists and declares properties | one or more, each a :class:`VectorField` | none |
+        | ``empty`` | the collection exists and declares no properties | none | none |
+        | ``failed`` | there is no such collection | none | required, and it names the collection |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+
+        **AN ABSENT COLLECTION IS ``failed``, NOT ``empty``.** ``empty`` is a successful answer
+        about a collection that is there. A collection that is not there has no properties to
+        report on, so the question itself was wrong, and the remedy is the caller's: correct the
+        name, or provision the collection. An implementation checks for existence and returns
+        this itself, rather than relying on the vendor client to raise. A caller that must branch
+        on absence asks :meth:`collection_present`; it does not parse ``detail``.
+
+        **CORRECTED IN 0.9.31.** 0.9.30 promised ``answered`` with no rows for a collection that
+        declares none, which :class:`MeshResult` refuses, and it did not say what an absent
+        collection returns.
         """
 
     def store_answers(self) -> MeshResult:
@@ -975,7 +1004,14 @@ class MeshVectors(Protocol):
 
         **NEVER RAISES.** ``outcome`` is ``answered`` or ``unreachable``, never ``failed`` (a
         liveness probe that cannot be asked IS the unreachable case) and never ``empty`` (there
-        is nothing to find zero of). ``rows`` is always ``()``.
+        is nothing to find zero of).
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the store responded | exactly one acknowledgement row, ``{"answers": True}`` | none |
+        | ``unreachable`` | it did not, for any reason | none | required |
+
+        **CORRECTED IN 0.9.31**, with :meth:`MeshGraph.store_answers`, for the same reason.
 
         **NOT A PRECEDENT-FREE ADDITION HERE** — :attr:`embedding_model` already has no
         initiator; this is the second such method on this Protocol, the first on

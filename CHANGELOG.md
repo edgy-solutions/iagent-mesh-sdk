@@ -6,7 +6,29 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## 0.9.30 — draft, unreleased
+## 0.9.31 — released 2026-12-13
+
+Text and tests only. No signature, type or runtime behaviour changes.
+
+### Fixed
+- `MeshGraph.store_answers`, `MeshVectors.store_answers` and `MeshVectors.fields`
+  (`iagent_mesh/interfaces.py`, `docs/interfaces.md`): the 0.9.30 text promised `answered` with no
+  rows, which `MeshResult` refuses, so an adapter that followed it raised. Found by
+  `invincible-agent/lane/sdk` while implementing it. The contract is now:
+  - `store_answers` on a store that responds is `answered` with exactly one acknowledgement row,
+    `{"answers": True}`. A caller reads `outcome`, not the row.
+  - `fields` on a collection that declares no properties is `empty`.
+  - `fields` on a collection that does not exist is `failed`, with a `detail` that names it.
+    0.9.30 did not say. A caller that must branch on absence asks `collection_present`.
+- `MeshVectors.collection_present`: its outcomes are now written down. Present is `answered` with
+  one acknowledgement row, absent is `empty`. The text named no outcomes before.
+
+### Added
+- `tests/test_documented_outcomes.py`: reads the outcome tables out of the docstrings and
+  `docs/interfaces.md` and builds every row through `MeshResult`, and fails when a read names an
+  outcome that no case builds.
+
+## 0.9.30 — released 2026-12-12 (tagged `v0.9.30`, merged to `master` at `c1f73ac`)
 
 ### Added
 - `MeshVectors.fields` (`iagent_mesh/interfaces.py`): a collection-scoped read returning rows of
