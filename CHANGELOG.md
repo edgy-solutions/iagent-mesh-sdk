@@ -28,7 +28,7 @@ Text and tests only. No signature, type or runtime behaviour changes.
   `docs/interfaces.md` and builds every row through `MeshResult`, and fails when a read names an
   outcome that no case builds.
 
-## 0.9.30 — draft, unreleased
+## 0.9.30 — released 2026-12-12 (tagged `v0.9.30`, merged to `master` at `c1f73ac`)
 
 ### Added
 - `MeshVectors.fields` (`iagent_mesh/interfaces.py`): a collection-scoped read returning rows of
