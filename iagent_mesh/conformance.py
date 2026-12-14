@@ -32,8 +32,11 @@ from .ingest import ArtifactRevision
 from .interfaces import (
     MESH_COLLECTION_META,
     CorruptCollectionMarker,
+    EXPLORE_OPERATIONS,
     DelegateIdentityRefused,
     Initiator,
+    MeshGraphExplore,
+    RedactionRecord,
     ServiceIdentityRefused,
     collection_marker,
     marker_predates_collection,
@@ -72,6 +75,8 @@ __all__ = [
     "check_system_of_record_query_independence_contract",
     "check_provenance_floor_contract",
     "check_provenance_sources_contract",
+    "ExploreFixture",
+    "check_graph_explore_contract",
 ]
 
 
@@ -1750,3 +1755,208 @@ def check_provenance_sources_contract(
                       f"{unstamped!r} — a seeded row has no ingest to point back to, and that "
                       f"absence must be declared with ONE sentinel, not a block missing fields "
                       f"or a bare None a caller could mistake for 'not yet checked'")
+
+
+# ── check_graph_explore_contract, DRAFT — the governed query path, docs/governed_query_path_spec.md
+# Each arm names the condition it tests: C1 gate before the answer is built (§1), C2 audit only
+# (§2), C3 the person's identity (§3). ──────────────────────────────────────────────────────────
+
+
+class ExploreFixture:
+    """What :func:`check_graph_explore_contract` needs from the implementer's own store.
+
+    Build, under one ``label``:
+
+    - ``visible_uri``: an entity ``reader`` may read;
+    - ``hidden_uri``: an entity ``reader`` may NOT read and ``full_reader`` may;
+    - ``hub_uri``: an entity both may read, whose one-hop neighbours are exactly
+      ``visible_uri`` and ``hidden_uri``. It may carry a different label.
+
+    and three ``name_contains`` values: ``visible_name`` matches ``visible_uri`` and not
+    ``hidden_uri``; ``hidden_name`` the reverse; ``empty_name`` matches nothing. ``absent_uri``
+    names no entity. ``reader`` and ``full_reader`` are two people (``kind="person"``).
+
+    The check refuses a fixture that cannot tell a gate from no gate, before it trusts it.
+    """
+
+    def __init__(
+        self,
+        *,
+        label: str,
+        visible_uri: str,
+        hidden_uri: str,
+        hub_uri: str,
+        absent_uri: str,
+        visible_name: str,
+        hidden_name: str,
+        empty_name: str,
+        reader: Initiator,
+        full_reader: Initiator,
+    ) -> None:
+        if reader.kind != "person" or full_reader.kind != "person":
+            raise ValueError("reader and full_reader must both be people")
+        if reader.subject == full_reader.subject:
+            raise ValueError("reader and full_reader must be two different people")
+        self.label = label
+        self.visible_uri = visible_uri
+        self.hidden_uri = hidden_uri
+        self.hub_uri = hub_uri
+        self.absent_uri = absent_uri
+        self.visible_name = visible_name
+        self.hidden_name = hidden_name
+        self.empty_name = empty_name
+        self.reader = reader
+        self.full_reader = full_reader
+
+
+def _uris(result: MeshResult) -> set:
+    return {getattr(r, "uri", None) for r in result.rows}
+
+
+def _count(op: str, result: MeshResult) -> int:
+    if result.outcome != "answered" or len(result.rows) != 1 or not isinstance(result.rows[0], int):
+        _fail(op, f"a count must answer with exactly one int row, got outcome={result.outcome!r} "
+                  f"rows={result.rows!r}")
+    return result.rows[0]
+
+
+def check_graph_explore_contract(
+    *,
+    explore: MeshGraphExplore,
+    fixture: ExploreFixture,
+    read_audit: Callable[[], Sequence[RedactionRecord]],
+) -> None:
+    """Proves a :class:`~iagent_mesh.interfaces.MeshGraphExplore` keeps the spec's three
+    conditions. ``read_audit`` returns every :class:`RedactionRecord` the implementation has
+    written so far, oldest first; the check reads what each call added.
+    """
+    f = fixture
+    op_d, op_t, op_f, op_c = EXPLORE_OPERATIONS
+
+    def audited(call):
+        before = len(read_audit())
+        result = call()
+        added = list(read_audit())[before:]
+        return result, added
+
+    # Fixture first: full_reader must see what reader may not, or nothing below proves a gate.
+    full_label = explore.discover(f.full_reader, label=f.label)
+    if not {f.visible_uri, f.hidden_uri} <= _uris(full_label):
+        _fail(op_d, "fixture: full_reader must discover both visible_uri and hidden_uri under "
+                    "label, or the check cannot tell a gate from no gate")
+    full_hidden = explore.discover(f.full_reader, label=f.label, name_contains=f.hidden_name)
+    if _uris(full_hidden) != {f.hidden_uri}:
+        _fail(op_d, "fixture: hidden_name must match hidden_uri alone")
+    full_hub = explore.traverse(f.full_reader, from_identity=f.hub_uri)
+    if _uris(full_hub) != {f.visible_uri, f.hidden_uri}:
+        _fail(op_t, "fixture: hub_uri's neighbours must be exactly visible_uri and hidden_uri")
+
+    # ── C1: gate before the answer is built, over identities, counts and content ──────────
+    # ── C2 alongside it: every gated-out entity is one audit record, and nothing in-band ──
+    label_r, label_audit = audited(lambda: explore.discover(f.reader, label=f.label))
+    if f.hidden_uri in _uris(label_r):
+        _fail(op_d, "C1: reader discovered hidden_uri. An identity was returned without the "
+                    "need-to-know gate, which is the find_nodes leak the spec measured")
+    if f.visible_uri not in _uris(label_r):
+        _fail(op_d, "C1: reader did not discover visible_uri, which it may read. A gate that "
+                    "refuses everything proves nothing")
+    assert_fixture_discriminates(f"{op_d} reader vs full_reader", label_r, full_label,
+                                 describe=_uris)
+    visible_r = explore.discover(f.reader, label=f.label, name_contains=f.visible_name)
+    if label_r.model_dump() != visible_r.model_dump() and _uris(label_r) == _uris(visible_r):
+        _fail(op_d, "C2: the same rows came back differently when a hidden match was gated "
+                    "out. Something in the answer reports the hidden match")
+    if sum(r.redacted_count for r in label_audit) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op_d for r in label_audit
+    ):
+        _fail(op_d, f"C2: one hidden match was gated out, so the audit must hold redaction "
+                    f"records for {op_d} and reader's subject totalling 1, got {label_audit!r}")
+
+    hidden_only = explore.discover(f.reader, label=f.label, name_contains=f.hidden_name)
+    nothing = explore.discover(f.reader, label=f.label, name_contains=f.empty_name)
+    if hidden_only.outcome != "empty" or hidden_only.model_dump() != nothing.model_dump():
+        _fail(op_d, f"C1: a query whose only match is hidden returned {hidden_only!r}, and one "
+                    f"that matches nothing returned {nothing!r}. They must be the same, or the "
+                    f"answer tells the reader that a hidden entity exists")
+
+    hub_r, hub_audit = audited(lambda: explore.traverse(f.reader, from_identity=f.hub_uri))
+    if _uris(hub_r) != {f.visible_uri}:
+        _fail(op_t, f"C1: from hub_uri the reader must reach visible_uri alone, got "
+                    f"{sorted(map(str, _uris(hub_r)))}. A neighbour was returned ungated, the "
+                    f"traverse leak the spec measured")
+    if hub_r.detail is not None:
+        _fail(op_t, f"C2: an answered traverse carries detail {hub_r.detail!r}")
+    if sum(r.redacted_count for r in hub_audit) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op_t for r in hub_audit
+    ):
+        _fail(op_t, f"C2: one neighbour was gated out; expected audit totalling 1 for {op_t}, "
+                    f"got {hub_audit!r}")
+    from_hidden = explore.traverse(f.reader, from_identity=f.hidden_uri)
+    from_absent = explore.traverse(f.reader, from_identity=f.absent_uri)
+    if from_hidden.outcome != "empty" or from_hidden.model_dump() != from_absent.model_dump():
+        _fail(op_t, "C1: a walk from an entity the reader may not read must look exactly like "
+                    "a walk from one that does not exist")
+
+    content_r, content_audit = audited(
+        lambda: explore.fetch_content(f.reader, identities=[f.visible_uri, f.hidden_uri]))
+    if _uris(content_r) != {f.visible_uri}:
+        _fail(op_f, f"C1: content was returned for {sorted(map(str, _uris(content_r)))}; the "
+                    f"reader may read visible_uri alone")
+    if content_r.detail is not None:
+        _fail(op_f, f"C2: answered content carries detail {content_r.detail!r}. A denied list, "
+                    f"or any word about what was withheld, belongs in the audit only")
+    if sum(r.redacted_count for r in content_audit) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op_f for r in content_audit
+    ):
+        _fail(op_f, f"C2: one identity was gated out; expected audit totalling 1 for {op_f}, "
+                    f"got {content_audit!r}")
+    content_hidden = explore.fetch_content(f.reader, identities=[f.hidden_uri])
+    content_absent = explore.fetch_content(f.reader, identities=[f.absent_uri])
+    if content_hidden.outcome != "empty" or content_hidden.model_dump() != content_absent.model_dump():
+        _fail(op_f, "C1: asking for a hidden entity's content must look exactly like asking for "
+                    "one that does not exist")
+
+    count_r, count_audit = audited(lambda: explore.count_accessible(f.reader, label=f.label))
+    if _count(op_c, count_r) != len(label_r.rows):
+        _fail(op_c, f"C1: the reader's count is {count_r.rows[0]} but discover returns "
+                    f"{len(label_r.rows)} identities for the same label. A count over entities "
+                    f"the reader may not see is the aggregate leak the spec names")
+    if _count(op_c, explore.count_accessible(f.full_reader, label=f.label)) <= count_r.rows[0]:
+        _fail(op_c, "C1: full_reader's count must be larger than reader's, or the count is not "
+                    "gated per person")
+    if sum(r.redacted_count for r in count_audit) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op_c for r in count_audit
+    ):
+        _fail(op_c, f"C2: one entity was left out of the count; expected audit totalling 1 for "
+                    f"{op_c}, got {count_audit!r}")
+    count_hidden = explore.count_accessible(f.reader, label=f.label, name_contains=f.hidden_name)
+    count_nothing = explore.count_accessible(f.reader, label=f.label, name_contains=f.empty_name)
+    if count_hidden.model_dump() != count_nothing.model_dump() or _count(op_c, count_hidden) != 0:
+        _fail(op_c, "C1: counting only hidden matches must answer 0, the same as counting no "
+                    "matches")
+
+    # ── C3: the person's identity; a service or a delegate is refused, never served ───────
+    service = Initiator(subject=f"{f.full_reader.subject}-service", kind="service")
+    delegate = Initiator(subject=f"{f.full_reader.subject}-delegate", kind="delegate",
+                         on_behalf_of=f.full_reader.subject)
+    calls = {
+        op_d: lambda who: explore.discover(who, label=f.label),
+        op_t: lambda who: explore.traverse(who, from_identity=f.hub_uri),
+        op_f: lambda who: explore.fetch_content(who, identities=[f.visible_uri]),
+        op_c: lambda who: explore.count_accessible(who, label=f.label),
+    }
+    for op, call in calls.items():
+        for who, refusal in ((service, ServiceIdentityRefused), (delegate, DelegateIdentityRefused)):
+            try:
+                got = call(who)
+            except refusal as e:
+                if op not in str(e):
+                    _fail(op, f"C3: the refusal of a {who.kind} must name the operation, got "
+                              f"{str(e)!r}")
+                continue
+            except Exception as e:  # noqa: BLE001
+                _fail(op, f"C3: a {who.kind} identity must be refused with "
+                          f"{refusal.__name__}, got {type(e).__name__}: {e}")
+            _fail(op, f"C3: a {who.kind} identity was served ({got.outcome!r}) instead of "
+                      f"refused with {refusal.__name__}. Reads are person-only, and the gate "
+                      f"input must be a person")

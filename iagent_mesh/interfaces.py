@@ -90,6 +90,11 @@ __all__ = [
     "MeshGraphWriter",
     "MeshVectorsWriter",
     "MeshOntologyWriter",
+    "EntityIdentity",
+    "EntityContent",
+    "RedactionRecord",
+    "EXPLORE_OPERATIONS",
+    "MeshGraphExplore",
 ]
 
 
@@ -1737,3 +1742,171 @@ class MeshOntologyWriter(Protocol):
         ``graph`` — see :meth:`Initiator.require_person_or_delegate` for the identity boundary and
         the reference implementation for the refusal shape on an unscoped request.
         """
+
+
+# ── the governed query path: MeshGraphExplore, DRAFT — docs/governed_query_path_spec.md ────────
+
+
+class EntityIdentity(BaseModel):
+    """One graph entity named, and nothing about it read: its ``uri`` and its ``label``.
+
+    An identity is not harmless because it carries no content. That an entity EXISTS, what kind
+    it is, and what it is joined to are facts about it, and :class:`MeshGraphExplore` gates them
+    exactly as it gates content (spec §1).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    uri: str
+    label: str
+
+
+class EntityContent(BaseModel):
+    """One entity's readable properties, returned only for an entity the initiator may read."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    uri: str
+    properties: Mapping[str, object]
+
+
+class RedactionRecord(BaseModel):
+    """What one :class:`MeshGraphExplore` call gated out, as written to the audit sink.
+
+    **AUDIT ONLY. Never in-band** (spec §2). It is written by the implementation as a side
+    effect, never placed on the :class:`MeshResult` it returns, and never shown to the initiator
+    or to the model acting for them. Even a bare count tells the reader that something matched
+    and was hidden, and "nothing was hidden" and "N things were hidden" are different answers.
+    ``MeshResult`` has no field to carry it (its ``extra`` is ``forbid``), and ``detail`` must
+    not mention it either.
+
+    ``operation`` is the name the call passed to :meth:`Initiator.require_person`, for example
+    ``graph.explore.discover``. ``subject`` is the initiator's own subject, carried as received.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    subject: str
+    operation: str
+    redacted_count: int = Field(ge=0)
+
+
+#: The operation names each :class:`MeshGraphExplore` method passes to
+#: :meth:`Initiator.require_person`, and writes as ``RedactionRecord.operation``.
+EXPLORE_OPERATIONS: tuple[str, ...] = (
+    "graph.explore.discover",
+    "graph.explore.traverse",
+    "graph.explore.fetch_content",
+    "graph.explore.count_accessible",
+)
+
+
+@runtime_checkable
+class MeshGraphExplore(Protocol):
+    """A bounded catalog of graph reads that a model combines at run time. **DRAFT; NOT BUILT
+    ANYWHERE.** The spec is ``docs/governed_query_path_spec.md``.
+
+    Separate from :class:`MeshGraph` on purpose. Each ``MeshGraph`` verb was reviewed on its
+    own and has one known access shape. Here a model chooses which of four operations to call,
+    in what order and with what arguments, and no person reviews that combination before it
+    runs. So every combination must be safe by construction, and that rests on three
+    conditions, each of which every method keeps:
+
+    1. **Gate before the answer is built** (spec §1). Every entity a response is built from is
+       checked against the initiator's need-to-know BEFORE it is placed in ``rows``, counted, or
+       followed: identities, counts and content alike. Nothing is assembled and then filtered.
+       So a query whose every match is hidden returns exactly what a query that matches nothing
+       returns, and an entity's existence, label and neighbours cannot be learned by asking.
+    2. **What was gated out is recorded for audit, never returned** (spec §2). See
+       :class:`RedactionRecord`. ``rows`` carries only what passed; ``detail`` says nothing
+       about what did not; there is no ``denied`` list and no count.
+    3. **The person's identity, never the engine's** (spec §3). Every method calls
+       ``initiator.require_person("graph.explore.<op>")`` first and gates on that initiator's
+       own subject. A service identity is refused with :class:`ServiceIdentityRefused` and a
+       delegate with :class:`DelegateIdentityRefused`: these are reads, and reads are person-only.
+       The engine's own identity is never the gate input.
+
+    ``iagent_mesh.conformance.check_graph_explore_contract`` tests an implementation against all
+    three, from a fixture the implementer builds.
+
+    Also from the spec, not tested by that check (spec §4): every method runs in the driver's
+    read-only transaction mode, and ``traverse`` takes no depth, so a walk of more than one hop
+    cannot be asked for.
+    """
+
+    #: This interface answers one way, so its results carry no mode.
+    MODES: tuple[str, ...] = ()
+
+    def discover(
+        self, initiator: Initiator, *, label: str, name_contains: Optional[str] = None
+    ) -> MeshResult:
+        """Identities of the entities with ``label`` (and, if given, a name containing
+        ``name_contains``) that the initiator may read.
+
+        **Gated before row construction, over identities.** A match the initiator may not read
+        is dropped before it becomes a row, and its drop is a :class:`RedactionRecord`.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | at least one match passes the gate | one ``EntityIdentity`` per match that passed | none |
+        | ``empty`` | no match passes the gate, whether nothing matched or every match was gated out | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def traverse(
+        self,
+        initiator: Initiator,
+        *,
+        from_identity: str,
+        relationship: Optional[str] = None,
+        to_label: Optional[str] = None,
+    ) -> MeshResult:
+        """Identities one hop from ``from_identity`` that the initiator may read. One hop only:
+        there is no depth argument.
+
+        **Gated before row construction, over identities, at both ends.** ``from_identity`` must
+        itself pass the gate; if it does not, the answer is ``empty``, the same as for a uri that
+        does not exist. Each neighbour must pass before it becomes a row.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the start passes the gate and at least one neighbour does | one ``EntityIdentity`` per neighbour that passed | none |
+        | ``empty`` | the start is absent or gated out, or no neighbour passes the gate | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def fetch_content(self, initiator: Initiator, *, identities: Sequence[str]) -> MeshResult:
+        """Content of each of ``identities`` that the initiator may read.
+
+        **Gated per identity before content is attached.** An identity that is absent and one
+        that is gated out are both simply missing from ``rows``; the answer never says which.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | at least one identity passes the gate | one ``EntityContent`` per identity that passed | none |
+        | ``empty`` | none passes, whether absent or gated out | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def count_accessible(
+        self, initiator: Initiator, *, label: str, name_contains: Optional[str] = None
+    ) -> MeshResult:
+        """How many of the entities ``discover`` would return for the same arguments.
+
+        **Gate, then aggregate.** Only entities that passed the gate are counted. A count is
+        always an answer, zero included, so a label whose every match is gated out and a label
+        with no matches both answer ``0``.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the store was asked | exactly one row, an ``int`` of zero or more | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...

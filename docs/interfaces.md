@@ -1468,3 +1468,63 @@ from iagent_mesh.writers.jena import JenaOntologyWriter
 ```
 
 Deprecated, removed after in-fleet callers move: `marker_is_stale`.
+
+## 10. The governed query path: `MeshGraphExplore` (draft, not built)
+
+Spec: `docs/governed_query_path_spec.md`. A model combines four bounded graph reads at run time,
+so no person reviews that combination before it runs. Every combination must be safe by
+construction, and the interface rests on three conditions:
+
+1. **C1, gate before the answer is built.** Every entity a response is built from is checked
+   against the initiator's need-to-know before it becomes a row, is counted, or is followed.
+   A query whose every match is hidden returns exactly what a query matching nothing returns.
+2. **C2, audit only.** What was gated out is written as a `RedactionRecord` (subject,
+   operation, count) to the implementation's audit sink. It is never on the `MeshResult`: no
+   denied list, no count, nothing in `detail`.
+3. **C3, the person's identity.** Each method calls `initiator.require_person("graph.explore.<op>")`.
+   A service is refused with `ServiceIdentityRefused` and a delegate with
+   `DelegateIdentityRefused`.
+
+`traverse` takes no depth, so more than one hop cannot be asked for. Implementations run every
+read in the driver's read-only transaction mode.
+
+`discover(initiator, *, label, name_contains=None)`, identities, gated before row construction:
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| ``answered`` | at least one match passes the gate | one ``EntityIdentity`` per match that passed | none |
+| ``empty`` | no match passes the gate, whether nothing matched or every match was gated out | none | none |
+| ``failed`` | the store was asked and raised | none | required |
+| ``unreachable`` | the store could not be asked | none | required |
+
+`traverse(initiator, *, from_identity, relationship=None, to_label=None)`, one hop, the start
+gated too:
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| ``answered`` | the start passes the gate and at least one neighbour does | one ``EntityIdentity`` per neighbour that passed | none |
+| ``empty`` | the start is absent or gated out, or no neighbour passes the gate | none | none |
+| ``failed`` | the store was asked and raised | none | required |
+| ``unreachable`` | the store could not be asked | none | required |
+
+`fetch_content(initiator, *, identities)`, gated per identity before content is attached:
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| ``answered`` | at least one identity passes the gate | one ``EntityContent`` per identity that passed | none |
+| ``empty`` | none passes, whether absent or gated out | none | none |
+| ``failed`` | the store was asked and raised | none | required |
+| ``unreachable`` | the store could not be asked | none | required |
+
+`count_accessible(initiator, *, label, name_contains=None)`, gate then aggregate:
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| ``answered`` | the store was asked | exactly one row, an ``int`` of zero or more | none |
+| ``failed`` | the store was asked and raised | none | required |
+| ``unreachable`` | the store could not be asked | none | required |
+
+Conformance: `check_graph_explore_contract(explore=..., fixture=ExploreFixture(...), read_audit=...)`.
+The fixture is the implementer's own: a visible entity, a hidden one, a hub joined to both, an
+absent uri, three name filters and two people. The check refuses a fixture that cannot tell a
+gate from no gate before trusting it.
