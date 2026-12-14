@@ -20,14 +20,16 @@ _FILES = [
 ]
 #: A call, allowing one level of nested parentheses in its arguments.
 _CALL = re.compile(r"CortexDataClient\(((?:[^()]|\([^()]*\))*)\)")
-#: The one call that shows the wrong form on purpose, labelled as such where it stands.
-_WARNED_AGAINST = "originator_email=caller.authz_id"
+#: Every argument that names a person. dag-tools accepts all three.
+_NAMES = re.compile(r"\b(?:originator_email|on_behalf_of|caller)=\w")
+#: The calls that show a wrong form on purpose, labelled as such where they stand.
+_WARNED_AGAINST = {"originator_email=caller.authz_id", "caller=caller"}
 
 
 def _naming_calls(text: str) -> list[str]:
     return [
         args for args in _CALL.findall(text)
-        if re.search(r"originator_email=\w", args) and args.strip() != _WARNED_AGAINST
+        if _NAMES.search(args) and args.strip() not in _WARNED_AGAINST
     ]
 
 
@@ -35,7 +37,16 @@ def test_the_scan_finds_the_samples():
     """POSITIVE CONTROL, and the old form is recognised as the defect."""
     found = [a for f in _FILES for a in _naming_calls(f.read_text(encoding="utf-8"))]
     assert len(found) >= 8, found
-    assert _naming_calls("CortexDataClient(originator_email=caller.require_authz_id())")
+    for name in ("originator_email", "on_behalf_of"):
+        assert _naming_calls(f"CortexDataClient({name}=caller.require_authz_id())")
+    assert _naming_calls("CortexDataClient(broker_url=URL, caller=caller)")
+
+
+def test_caller_alone_appears_only_where_the_guide_warns_against_it():
+    """`caller=caller` is allowed past the scan below, so pin the one place that may show it."""
+    shown = [f.name for f in _FILES for a in _CALL.findall(f.read_text(encoding="utf-8"))
+             if a.strip() == "caller=caller"]
+    assert shown == ["jupyter_guide.md"]
 
 
 @pytest.mark.parametrize("path", _FILES, ids=lambda p: str(p.relative_to(_ROOT)))

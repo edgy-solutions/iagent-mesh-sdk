@@ -176,7 +176,9 @@ It does not exist in 0.9.31 or earlier.
 
 **When the supervisor has no person's token,** for example on a workflow step that no person started,
 it calls with a service's token. The caller is then that service (`authz_id` starts with `svc:`), and
-the sample above reads with **that service's** entitlements. If your tool only makes sense for a
+the sample above reads with **that service's** entitlements. A gateway running `enforce` refuses
+every service token today, even one that names nobody, so this works only under `observe` until
+dag-tools connects its delegate list. If your tool only makes sense for a
 person, refuse such a caller. Never fill the gap with a name from the request payload
 (`user_email`, for example): that is the refused case above.
 

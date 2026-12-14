@@ -94,7 +94,12 @@ a header. That is the refused row of the table in §1.
 **A service acting as itself** (a scheduled job, for example) has no caller to ask. Build its client
 outside any request, with the service's own credentials and no person named:
 `CortexDataClient(service_identity=True)`. Inside a request, current dag-tools fills in the
-request's caller by itself, which would send the service's token with a person's name.
+request's caller by itself, which would send the service's token with a person's name. Do not set
+`CORTEX_USER_TOKEN` in that process either: it outranks `service_identity=True`, and the read would
+name that person.
+
+**A gateway running `enforce` refuses every service token today, even one that names nobody.** A
+service reading as itself works only under `observe`, until dag-tools connects its delegate list.
 
 ## 3. Pattern for a dashboard tool
 
@@ -181,6 +186,8 @@ off.
   401 when there is no token, and 403 when the token is expired, from another issuer or otherwise
   invalid. `PermissionError` from the two `require_` calls becomes 401 through the handler in §2.
   Treat all of these as "not signed in", and never print the token.
+- **Do not loop.** If the request is still refused straight after a new sign-in, stop and show an
+  error. The fault is then in the settings or the realm, not in the session.
 - **Clear the panel.** Data already on screen or in a cache must not stay up as if it were current.
 - **Scheduled refreshes, emailed reports and cache warm-up have no signed-in person.** This pattern
   does not cover them. Do not give the dashboard a service identity to make them work; ask for a
@@ -254,7 +261,8 @@ real dashboard or realm:
 - the person's claim appearing in a dashboard client's tokens;
 - either way of getting the token onto the request, through a proxy or the dashboard's middleware;
 - renewal, failed renewal, and expiry on a long-lived connection;
-- the panel above reading data through a gateway that enforces verified identity.
+- the panel above reading data through a gateway that enforces verified identity;
+- a service reading as itself. A gateway running `enforce` refuses every service token today (§2).
 
 One known gap against condition 1. When the broker returns no password, `CortexDataClient` uses the
 token it was given as the database password. For Postgres it puts it into the connection string,
