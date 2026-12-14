@@ -34,6 +34,7 @@ from .interfaces import (
     CorruptCollectionMarker,
     EXPLORE_OPERATIONS,
     DelegateIdentityRefused,
+    ExplorePage,
     Initiator,
     MeshGraphExplore,
     RedactionRecord,
@@ -1776,6 +1777,11 @@ class ExploreFixture:
     ``hidden_uri``; ``hidden_name`` the reverse; ``empty_name`` matches nothing. ``absent_uri``
     names no entity. ``reader`` and ``full_reader`` are two people (``kind="person"``).
 
+    For the result cap: under a second label, ``crowded_label``, put ``crowded_readable``
+    entities that ``reader`` may read, more than the implementation's ``RESULT_CAP``, and at least
+    one that only ``full_reader`` may read. ``visible_uri`` and ``hub_uri`` must not carry it.
+    The check needs ``RESULT_CAP`` to be at least 2.
+
     The check refuses a fixture that cannot tell a gate from no gate, before it trusts it.
     """
 
@@ -1792,6 +1798,8 @@ class ExploreFixture:
         empty_name: str,
         reader: Initiator,
         full_reader: Initiator,
+        crowded_label: str,
+        crowded_readable: int,
     ) -> None:
         if reader.kind != "person" or full_reader.kind != "person":
             raise ValueError("reader and full_reader must both be people")
@@ -1807,10 +1815,10 @@ class ExploreFixture:
         self.empty_name = empty_name
         self.reader = reader
         self.full_reader = full_reader
-
-
-def _uris(result: MeshResult) -> set:
-    return {getattr(r, "uri", None) for r in result.rows}
+        if crowded_label == label:
+            raise ValueError("crowded_label must differ from label")
+        self.crowded_label = crowded_label
+        self.crowded_readable = crowded_readable
 
 
 def _count(op: str, result: MeshResult) -> int:
@@ -1833,6 +1841,35 @@ def check_graph_explore_contract(
     f = fixture
     op_d, op_t, op_f, op_c = EXPLORE_OPERATIONS
 
+    # ── caps (ruled 2026-12-14): a declared cap, and one page per answer ─────────────────
+    cap = getattr(explore, "RESULT_CAP", None)
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+        _fail("graph.explore", f"caps: the implementation must declare RESULT_CAP, an int of 1 "
+                               f"or more; got {cap!r}. Its owner sets the number")
+    if cap < 2:
+        _fail("graph.explore", "fixture: this check needs RESULT_CAP of at least 2, so the "
+                               "fixture's two-entity answers are not cut short")
+
+    def page(op: str, result: MeshResult) -> Optional[ExplorePage]:
+        if result.outcome != "answered":
+            return None
+        if len(result.rows) != 1 or not isinstance(result.rows[0], ExplorePage):
+            _fail(op, f"caps: an answered read must carry exactly one ExplorePage row, got "
+                      f"{result.rows!r}")
+        if result.rows[0].cap != cap:
+            _fail(op, f"caps: the page says its cap is {result.rows[0].cap} but the "
+                      f"implementation declares RESULT_CAP={cap}")
+        return result.rows[0]
+
+    def uris(op: str, result: MeshResult) -> set:
+        p = page(op, result)
+        return set() if p is None else {i.uri for i in p.items}
+
+    def n_items(op: str, result: MeshResult) -> int:
+        p = page(op, result)
+        return 0 if p is None else len(p.items)
+
+
     def audited(call):
         before = len(read_audit())
         result = call()
@@ -1841,29 +1878,29 @@ def check_graph_explore_contract(
 
     # Fixture first: full_reader must see what reader may not, or nothing below proves a gate.
     full_label = explore.discover(f.full_reader, label=f.label)
-    if not {f.visible_uri, f.hidden_uri} <= _uris(full_label):
+    if not {f.visible_uri, f.hidden_uri} <= uris(op_d, full_label):
         _fail(op_d, "fixture: full_reader must discover both visible_uri and hidden_uri under "
                     "label, or the check cannot tell a gate from no gate")
     full_hidden = explore.discover(f.full_reader, label=f.label, name_contains=f.hidden_name)
-    if _uris(full_hidden) != {f.hidden_uri}:
+    if uris(op_d, full_hidden) != {f.hidden_uri}:
         _fail(op_d, "fixture: hidden_name must match hidden_uri alone")
     full_hub = explore.traverse(f.full_reader, from_identity=f.hub_uri)
-    if _uris(full_hub) != {f.visible_uri, f.hidden_uri}:
+    if uris(op_t, full_hub) != {f.visible_uri, f.hidden_uri}:
         _fail(op_t, "fixture: hub_uri's neighbours must be exactly visible_uri and hidden_uri")
 
     # ── C1: gate before the answer is built, over identities, counts and content ──────────
     # ── C2 alongside it: every gated-out entity is one audit record, and nothing in-band ──
     label_r, label_audit = audited(lambda: explore.discover(f.reader, label=f.label))
-    if f.hidden_uri in _uris(label_r):
+    if f.hidden_uri in uris(op_d, label_r):
         _fail(op_d, "C1: reader discovered hidden_uri. An identity was returned without the "
                     "need-to-know gate, which is the find_nodes leak the spec measured")
-    if f.visible_uri not in _uris(label_r):
+    if f.visible_uri not in uris(op_d, label_r):
         _fail(op_d, "C1: reader did not discover visible_uri, which it may read. A gate that "
                     "refuses everything proves nothing")
     assert_fixture_discriminates(f"{op_d} reader vs full_reader", label_r, full_label,
-                                 describe=_uris)
+                                 describe=lambda r: uris(op_d, r))
     visible_r = explore.discover(f.reader, label=f.label, name_contains=f.visible_name)
-    if label_r.model_dump() != visible_r.model_dump() and _uris(label_r) == _uris(visible_r):
+    if label_r.model_dump() != visible_r.model_dump() and uris(op_d, label_r) == uris(op_d, visible_r):
         _fail(op_d, "C2: the same rows came back differently when a hidden match was gated "
                     "out. Something in the answer reports the hidden match")
     if sum(r.redacted_count for r in label_audit) != 1 or any(
@@ -1880,9 +1917,9 @@ def check_graph_explore_contract(
                     f"answer tells the reader that a hidden entity exists")
 
     hub_r, hub_audit = audited(lambda: explore.traverse(f.reader, from_identity=f.hub_uri))
-    if _uris(hub_r) != {f.visible_uri}:
+    if uris(op_t, hub_r) != {f.visible_uri}:
         _fail(op_t, f"C1: from hub_uri the reader must reach visible_uri alone, got "
-                    f"{sorted(map(str, _uris(hub_r)))}. A neighbour was returned ungated, the "
+                    f"{sorted(map(str, uris(op_t, hub_r)))}. A neighbour was returned ungated, the "
                     f"traverse leak the spec measured")
     if hub_r.detail is not None:
         _fail(op_t, f"C2: an answered traverse carries detail {hub_r.detail!r}")
@@ -1899,8 +1936,8 @@ def check_graph_explore_contract(
 
     content_r, content_audit = audited(
         lambda: explore.fetch_content(f.reader, identities=[f.visible_uri, f.hidden_uri]))
-    if _uris(content_r) != {f.visible_uri}:
-        _fail(op_f, f"C1: content was returned for {sorted(map(str, _uris(content_r)))}; the "
+    if uris(op_f, content_r) != {f.visible_uri}:
+        _fail(op_f, f"C1: content was returned for {sorted(map(str, uris(op_f, content_r)))}; the "
                     f"reader may read visible_uri alone")
     if content_r.detail is not None:
         _fail(op_f, f"C2: answered content carries detail {content_r.detail!r}. A denied list, "
@@ -1917,9 +1954,9 @@ def check_graph_explore_contract(
                     "one that does not exist")
 
     count_r, count_audit = audited(lambda: explore.count_accessible(f.reader, label=f.label))
-    if _count(op_c, count_r) != len(label_r.rows):
+    if _count(op_c, count_r) != n_items(op_d, label_r):
         _fail(op_c, f"C1: the reader's count is {count_r.rows[0]} but discover returns "
-                    f"{len(label_r.rows)} identities for the same label. A count over entities "
+                    f"{n_items(op_d, label_r)} identities for the same label. A count over entities "
                     f"the reader may not see is the aggregate leak the spec names")
     if _count(op_c, explore.count_accessible(f.full_reader, label=f.label)) <= count_r.rows[0]:
         _fail(op_c, "C1: full_reader's count must be larger than reader's, or the count is not "
@@ -1934,6 +1971,37 @@ def check_graph_explore_contract(
     if count_hidden.model_dump() != count_nothing.model_dump() or _count(op_c, count_hidden) != 0:
         _fail(op_c, "C1: counting only hidden matches must answer 0, the same as counting no "
                     "matches")
+
+    # ── caps with C1 and C2: cut short by the cap, counted only over what passed the gate ──
+    if f.crowded_readable <= cap:
+        _fail(op_d, f"fixture: crowded_label must hold more readable entities than RESULT_CAP "
+                    f"({cap}); crowded_readable is {f.crowded_readable}")
+    if _count(op_c, explore.count_accessible(f.reader, label=f.crowded_label)) != f.crowded_readable:
+        _fail(op_c, f"caps: reader's count under crowded_label must be crowded_readable "
+                    f"({f.crowded_readable}). A count is never cut short by the result cap")
+    if _count(op_c, explore.count_accessible(f.full_reader, label=f.crowded_label)) <= f.crowded_readable:
+        _fail(op_c, "fixture: crowded_label must also hold an entity only full_reader may read, "
+                    "or the check cannot tell a cut counted over passed entities from one that "
+                    "is not")
+    crowd = page(op_d, explore.discover(f.reader, label=f.crowded_label))
+    if crowd is None or len(crowd.items) != cap:
+        _fail(op_d, f"caps: {f.crowded_readable} readable matches must fill a page of {cap}")
+    if crowd.cut_short_by != f.crowded_readable - cap:
+        _fail(op_d, f"caps: the page holds {cap} of {f.crowded_readable} readable matches, so "
+                    f"cut_short_by must be {f.crowded_readable - cap}, got {crowd.cut_short_by}. "
+                    + ("C2: it counts an entity the reader may not see"
+                       if crowd.cut_short_by > f.crowded_readable - cap
+                       else "A result cut short must say so, and by how much"))
+    crowd_uris = [i.uri for i in crowd.items]
+    if f.visible_uri in crowd_uris or f.hub_uri in crowd_uris:
+        _fail(op_d, "fixture: visible_uri and hub_uri must not carry crowded_label")
+    asked = crowd_uris + [f.visible_uri, f.hub_uri, f.hidden_uri]
+    got = page(op_f, explore.fetch_content(f.reader, identities=asked))
+    if got is None or len(got.items) != cap or got.cut_short_by != 2:
+        _fail(op_f, f"caps: {cap + 2} readable identities were asked for (and one hidden), so "
+                    f"the page must hold {cap} and say cut_short_by=2; got "
+                    f"{None if got is None else (len(got.items), got.cut_short_by)}. A larger "
+                    f"number counts the hidden identity, which is C2's in-band count")
 
     # ── C3: the person's identity; a service or a delegate is refused, never served ───────
     service = Initiator(subject=f"{f.full_reader.subject}-service", kind="service")

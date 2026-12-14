@@ -7,6 +7,8 @@ Every test names the spec condition it covers:
 - **C2**: what was gated out is recorded for audit and never returned (spec §2);
 - **C3**: the person's identity is the gate input; a service or a delegate is refused (spec §3).
 
+The result cap (spec §4, ruled 2026-12-14) is not one of the three. Its tests say "caps", and
+name C1 or C2 as well where the cut must be counted only over entities that passed the gate.
 A test about the interface's shape, with none of the three, says "no condition".
 
 The reference store is a dict. Each defect below is one way an implementation could break a
@@ -31,6 +33,7 @@ from iagent_mesh.interfaces import (
     DelegateIdentityRefused,
     EntityContent,
     EntityIdentity,
+    ExplorePage,
     Initiator,
     MeshGraphExplore,
     RedactionRecord,
@@ -44,13 +47,19 @@ BOB = Initiator(subject="bob", kind="person")  # reads everything
 LABEL = "Program"
 VISIBLE, HIDDEN, HUB, ABSENT = "urn:p:apollo", "urn:p:zephyr", "urn:hub:1", "urn:p:never"
 
+CROWDED = "Task"  # more entities alice may read than the cap, and one she may not
+TASKS = ["urn:t:1", "urn:t:2", "urn:t:3"]
+SECRET_TASK = "urn:t:secret"
+CAP = 2
+
 ENTITIES = {
     VISIBLE: {"label": LABEL, "name": "Apollo", "budget": 10},
     HIDDEN: {"label": LABEL, "name": "Zephyr", "budget": 99},
     HUB: {"label": "Portfolio", "name": "Hub"},
+    **{t: {"label": CROWDED, "name": f"Task {t[-1]}"} for t in TASKS + [SECRET_TASK]},
 }
 EDGES = {HUB: [VISIBLE, HIDDEN]}
-GRANTS = {"alice": {VISIBLE, HUB}, "bob": {VISIBLE, HIDDEN, HUB}}
+GRANTS = {"alice": {VISIBLE, HUB, *TASKS}, "bob": {VISIBLE, HIDDEN, HUB, *TASKS, SECRET_TASK}}
 
 D, T, F, C = EXPLORE_OPERATIONS
 
@@ -59,7 +68,7 @@ def _fixture() -> ExploreFixture:
     return ExploreFixture(
         label=LABEL, visible_uri=VISIBLE, hidden_uri=HIDDEN, hub_uri=HUB, absent_uri=ABSENT,
         visible_name="Apol", hidden_name="Zeph", empty_name="Nothing",
-        reader=ALICE, full_reader=BOB,
+        reader=ALICE, full_reader=BOB, crowded_label=CROWDED, crowded_readable=len(TASKS),
     )
 
 
@@ -67,6 +76,7 @@ class _Explore:
     """The reference implementation: gate each entity before it is used, audit what was gated."""
 
     MODES: tuple = ()
+    RESULT_CAP = CAP
 
     def __init__(self) -> None:
         self.audit: list[RedactionRecord] = []
@@ -86,10 +96,16 @@ class _Explore:
         return [u for u, e in ENTITIES.items()
                 if e["label"] == label and (name_contains is None or name_contains in e["name"])]
 
-    @staticmethod
-    def _ids(uris) -> MeshResult:
-        rows = [EntityIdentity(uri=u, label=ENTITIES[u]["label"]) for u in uris]
-        return MeshResult.answered(rows) if rows else MeshResult.empty()
+    def _page(self, items) -> MeshResult:
+        """Cut what passed the gate to the cap, and say by how much."""
+        if not items:
+            return MeshResult.empty()
+        kept = tuple(items[: self.RESULT_CAP])
+        return MeshResult.answered([ExplorePage(items=kept, cap=self.RESULT_CAP,
+                                                cut_short_by=len(items) - len(kept))])
+
+    def _ids(self, uris) -> MeshResult:
+        return self._page([EntityIdentity(uri=u, label=ENTITIES[u]["label"]) for u in uris])
 
     def discover(self, initiator, *, label, name_contains=None):
         initiator.require_person(D)
@@ -106,9 +122,8 @@ class _Explore:
     def fetch_content(self, initiator, *, identities):
         initiator.require_person(F)
         present = [u for u in identities if u in ENTITIES]
-        rows = [EntityContent(uri=u, properties=dict(ENTITIES[u]))
-                for u in self._gate(initiator, F, present)]
-        return MeshResult.answered(rows) if rows else MeshResult.empty()
+        return self._page([EntityContent(uri=u, properties=dict(ENTITIES[u]))
+                           for u in self._gate(initiator, F, present)])
 
     def count_accessible(self, initiator, *, label, name_contains=None):
         initiator.require_person(C)
@@ -186,7 +201,8 @@ def test_a_fixture_naming_one_person_twice_is_refused():
     with pytest.raises(ValueError, match="two different people"):
         ExploreFixture(label=LABEL, visible_uri=VISIBLE, hidden_uri=HIDDEN, hub_uri=HUB,
                        absent_uri=ABSENT, visible_name="a", hidden_name="b", empty_name="c",
-                       reader=ALICE, full_reader=ALICE)
+                       reader=ALICE, full_reader=ALICE, crowded_label=CROWDED,
+                       crowded_readable=len(TASKS))
 
 
 # ── C1: gate before the answer is built ───────────────────────────────────────────────────
@@ -238,9 +254,8 @@ def test_C1_content_returned_for_a_hidden_entity_is_caught():
         def fetch_content(self, initiator, *, identities):
             initiator.require_person(F)
             self._gate(initiator, F, list(identities))  # audits, but ignores the answer
-            rows = [EntityContent(uri=u, properties=dict(ENTITIES[u]))
-                    for u in identities if u in ENTITIES]
-            return MeshResult.answered(rows) if rows else MeshResult.empty()
+            return self._page([EntityContent(uri=u, properties=dict(ENTITIES[u]))
+                               for u in identities if u in ENTITIES])
 
     with pytest.raises(ConformanceFailure, match=r"fetch_content: C1: content was returned"):
         _run(Ungated())
@@ -314,7 +329,7 @@ def test_C2_a_redaction_count_returned_in_the_answer_is_caught():
     class ReturnsCount(_Explore):
         def traverse(self, initiator, *, from_identity, relationship=None, to_label=None):
             result = super().traverse(initiator, from_identity=from_identity)
-            if result.outcome == "answered" and len(result.rows) < len(EDGES.get(from_identity, [])):
+            if result.outcome == "answered" and len(result.rows[0].items) < len(EDGES.get(from_identity, [])):
                 return result.model_copy(update={"detail": "1 neighbour withheld"})
             return result
 
@@ -440,8 +455,126 @@ def test_C3_a_refusal_that_does_not_name_the_operation_is_caught():
 def test_C3_the_answer_depends_on_who_asks():
     """C3. Same store, same arguments, two people: the gate input is the initiator."""
     store = _Explore()
-    seen = {who.subject: {r.uri for r in store.discover(who, label=LABEL).rows}
+    seen = {who.subject: {i.uri for i in store.discover(who, label=LABEL).rows[0].items}
             for who in (ALICE, BOB)}
     assert seen == {"alice": {VISIBLE}, "bob": {VISIBLE, HIDDEN}}
     with pytest.raises(DelegateIdentityRefused, match=D):
         store.discover(Initiator(subject="lane", kind="delegate", on_behalf_of="bob"), label=LABEL)
+
+
+
+# ── caps: a declared cap, and a result that says when and by how much it was cut short ─────
+
+
+def test_caps_a_store_that_declares_no_cap_is_not_a_MeshGraphExplore():
+    """Caps, no condition. The cap has no default in the Protocol, so leaving it out fails the
+    structural check as well as the conformance check. A fresh class, not a subclass: `isinstance`
+    caches a class that once passed, so an altered `_Explore` would still pass."""
+    NoCap = type("NoCap", (), {k: v for k, v in vars(_Explore).items()
+                               if k not in ("RESULT_CAP", "__dict__", "__weakref__")})
+    store = NoCap()
+    assert not hasattr(store, "RESULT_CAP")
+    assert not isinstance(store, MeshGraphExplore)
+    with pytest.raises(ConformanceFailure, match=r"caps: the implementation must declare RESULT_CAP"):
+        _run(store)
+
+
+def test_caps_a_page_cannot_hold_more_than_its_cap_or_claim_a_cut_it_did_not_make():
+    """Caps, no condition. The page's own shape."""
+    one = (EntityIdentity(uri="a", label="L"),)
+    two = one + (EntityIdentity(uri="b", label="L"),)
+    with pytest.raises(ValidationError, match="cap is 1"):
+        ExplorePage(items=two, cap=1, cut_short_by=0)
+    with pytest.raises(ValidationError, match="cut short only when it is full"):
+        ExplorePage(items=one, cap=2, cut_short_by=3)
+    with pytest.raises(ValidationError):
+        ExplorePage(items=(), cap=2, cut_short_by=0)
+    assert ExplorePage(items=two, cap=2, cut_short_by=5).cut_short_by == 5
+
+
+def test_caps_a_store_that_cuts_silently_is_caught():
+    """Caps. A full page that says it is complete: the reader cannot tell it was cut."""
+
+    class Silent(_Explore):
+        def _page(self, items):
+            result = super()._page(items)
+            if result.outcome == "answered":
+                return MeshResult.answered([result.rows[0].model_copy(update={"cut_short_by": 0})])
+            return result
+
+    with pytest.raises(ConformanceFailure, match=r"discover: caps: .*must say so, and by how much"):
+        _run(Silent())
+
+
+def test_caps_C2_a_cut_that_counts_hidden_entities_is_caught():
+    """Caps and C2. Cutting before the gate makes `cut_short_by` count an entity the reader may
+    not see: an in-band redaction count under another name."""
+
+    class CutsBeforeTheGate(_Explore):
+        def discover(self, initiator, *, label, name_contains=None):
+            initiator.require_person(D)
+            matches = self._matches(label, name_contains)
+            passed = self._gate(initiator, D, matches)
+            result = self._ids(passed)
+            if result.outcome == "answered" and result.rows[0].cut_short_by:
+                over = len(matches) - self.RESULT_CAP
+                return MeshResult.answered([result.rows[0].model_copy(update={"cut_short_by": over})])
+            return result
+
+    with pytest.raises(ConformanceFailure, match=r"discover: caps: .*C2: it counts an entity"):
+        _run(CutsBeforeTheGate())
+
+
+def test_caps_C2_fetch_content_whose_cut_counts_the_hidden_identity_is_caught():
+    """Caps and C2. The same, for content: the cut counts the identity that was gated out."""
+
+    class CountsAsked(_Explore):
+        def fetch_content(self, initiator, *, identities):
+            result = super().fetch_content(initiator, identities=identities)
+            if result.outcome == "answered" and result.rows[0].cut_short_by:
+                over = len([u for u in identities if u in ENTITIES]) - self.RESULT_CAP
+                return MeshResult.answered([result.rows[0].model_copy(update={"cut_short_by": over})])
+            return result
+
+    with pytest.raises(ConformanceFailure, match=r"fetch_content: caps: .*cut_short_by=2"):
+        _run(CountsAsked())
+
+
+def test_caps_a_page_that_misstates_the_declared_cap_is_caught():
+    """Caps. The page's cap is the declared one, so a caller can read it without asking."""
+
+    class Misstates(_Explore):
+        RESULT_CAP = 3
+
+        def _page(self, items):
+            result = super()._page(items)
+            if result.outcome == "answered":
+                p = result.rows[0]
+                return MeshResult.answered([ExplorePage(items=p.items, cap=99,
+                                                        cut_short_by=p.cut_short_by)])
+            return result
+
+    with pytest.raises(ConformanceFailure, match=r"caps: the page says its cap is 99"):
+        _run(Misstates())
+
+
+def test_caps_a_count_cut_at_the_cap_is_caught():
+    """Caps. A count is never cut short: one that stopped at the cap is a wrong number."""
+
+    class CapsTheCount(_Explore):
+        def count_accessible(self, initiator, *, label, name_contains=None):
+            result = super().count_accessible(initiator, label=label, name_contains=name_contains)
+            return MeshResult.answered([min(result.rows[0], self.RESULT_CAP)])
+
+    with pytest.raises(ConformanceFailure, match=r"count_accessible: caps: .*never cut short"):
+        _run(CapsTheCount())
+
+
+def test_caps_a_fixture_with_too_few_readable_entities_is_refused():
+    """Caps. A crowded label that does not exceed the cap cannot show a cut."""
+    fixture = _fixture()
+    fixture.crowded_readable = CAP
+    store = _Explore()
+    with pytest.raises(ConformanceFailure, match=r"fixture: crowded_label must hold more"):
+        check_graph_explore_contract(explore=store, fixture=fixture,
+                                     read_audit=lambda: list(store.audit))

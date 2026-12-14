@@ -56,7 +56,7 @@ Only the first is checkable offline. The second needs a real write and lives in 
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import Literal, Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Literal, Mapping, Optional, Protocol, Sequence, Union, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -93,6 +93,7 @@ __all__ = [
     "EntityIdentity",
     "EntityContent",
     "RedactionRecord",
+    "ExplorePage",
     "EXPLORE_OPERATIONS",
     "MeshGraphExplore",
 ]
@@ -1827,6 +1828,39 @@ class RedactionRecord(BaseModel):
     redacted_count: int = Field(ge=0)
 
 
+class ExplorePage(BaseModel):
+    """The rows of one answered :class:`MeshGraphExplore` read, and whether the cap cut them short.
+
+    An answered ``discover``, ``traverse`` or ``fetch_content`` carries exactly one of these as its
+    only row. ``cap`` is the implementation's declared ``RESULT_CAP``. ``cut_short_by`` is how many
+    more entities passed the gate than ``items`` holds; ``0`` means the page is complete. Ruled
+    2026-12-14: the engine's owner sets the cap, and a result must say when it was cut short and by
+    how much.
+
+    **``cut_short_by`` counts only entities that passed the gate.** An entity the initiator may
+    not read is never counted here. Counting it would put a redaction count in the answer, which
+    condition C2 forbids. What the cap left out the initiator could read by narrowing the query;
+    what the gate left out it never learns of.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: tuple[Union[EntityIdentity, EntityContent], ...] = Field(min_length=1)
+    cap: int = Field(ge=1)
+    cut_short_by: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _within_the_cap(self) -> "ExplorePage":
+        if len(self.items) > self.cap:
+            raise ValueError(f"{len(self.items)} items on a page whose cap is {self.cap}")
+        if self.cut_short_by and len(self.items) != self.cap:
+            raise ValueError(
+                f"cut_short_by={self.cut_short_by} but the page holds {len(self.items)} of a cap "
+                f"of {self.cap}. A page is cut short only when it is full"
+            )
+        return self
+
+
 #: The operation names each :class:`MeshGraphExplore` method passes to
 #: :meth:`Initiator.require_person`, and writes as ``RedactionRecord.operation``.
 EXPLORE_OPERATIONS: tuple[str, ...] = (
@@ -1865,13 +1899,24 @@ class MeshGraphExplore(Protocol):
     ``iagent_mesh.conformance.check_graph_explore_contract`` tests an implementation against all
     three, from a fixture the implementer builds.
 
-    Also from the spec, not tested by that check (spec §4): every method runs in the driver's
-    read-only transaction mode, and ``traverse`` takes no depth, so a walk of more than one hop
-    cannot be asked for.
+    **Result caps** (spec §4, ruled 2026-12-14). An implementation declares ``RESULT_CAP``, the
+    most items one answer holds; the engine's owner sets the number, and this interface sets none.
+    An answered ``discover``, ``traverse`` or ``fetch_content`` carries one :class:`ExplorePage`,
+    which says whether the cap cut it short and by how much, counting only entities that passed
+    the gate. ``count_accessible`` returns one number and is never cut short: a count that could
+    not finish is ``failed``, never a smaller number.
+
+    Also from the spec, not tested by that check: every method runs in the driver's read-only
+    transaction mode, and ``traverse`` takes no depth, so a walk of more than one hop cannot be
+    asked for.
     """
 
     #: This interface answers one way, so its results carry no mode.
     MODES: tuple[str, ...] = ()
+
+    #: The most items one answer holds. Declared by every implementation, with no default here:
+    #: an implementation that does not declare it is not a ``MeshGraphExplore``.
+    RESULT_CAP: int
 
     def discover(
         self, initiator: Initiator, *, label: str, name_contains: Optional[str] = None
@@ -1884,7 +1929,7 @@ class MeshGraphExplore(Protocol):
 
         | outcome | when | rows | detail |
         |---|---|---|---|
-        | ``answered`` | at least one match passes the gate | one ``EntityIdentity`` per match that passed | none |
+        | ``answered`` | at least one match passes the gate | exactly one ``ExplorePage`` of ``EntityIdentity``, one per match that passed, up to the cap | none |
         | ``empty`` | no match passes the gate, whether nothing matched or every match was gated out | none | none |
         | ``failed`` | the store was asked and raised | none | required |
         | ``unreachable`` | the store could not be asked | none | required |
@@ -1908,7 +1953,7 @@ class MeshGraphExplore(Protocol):
 
         | outcome | when | rows | detail |
         |---|---|---|---|
-        | ``answered`` | the start passes the gate and at least one neighbour does | one ``EntityIdentity`` per neighbour that passed | none |
+        | ``answered`` | the start passes the gate and at least one neighbour does | exactly one ``ExplorePage`` of ``EntityIdentity``, one per neighbour that passed, up to the cap | none |
         | ``empty`` | the start is absent or gated out, or no neighbour passes the gate | none | none |
         | ``failed`` | the store was asked and raised | none | required |
         | ``unreachable`` | the store could not be asked | none | required |
@@ -1923,7 +1968,7 @@ class MeshGraphExplore(Protocol):
 
         | outcome | when | rows | detail |
         |---|---|---|---|
-        | ``answered`` | at least one identity passes the gate | one ``EntityContent`` per identity that passed | none |
+        | ``answered`` | at least one identity passes the gate | exactly one ``ExplorePage`` of ``EntityContent``, one per identity that passed, up to the cap | none |
         | ``empty`` | none passes, whether absent or gated out | none | none |
         | ``failed`` | the store was asked and raised | none | required |
         | ``unreachable`` | the store could not be asked | none | required |
@@ -1942,7 +1987,7 @@ class MeshGraphExplore(Protocol):
         | outcome | when | rows | detail |
         |---|---|---|---|
         | ``answered`` | the store was asked | exactly one row, an ``int`` of zero or more | none |
-        | ``failed`` | the store was asked and raised | none | required |
+        | ``failed`` | the store was asked and raised, or stopped before counting every match | none | required |
         | ``unreachable`` | the store could not be asked | none | required |
         """
         ...

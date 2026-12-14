@@ -1519,6 +1519,15 @@ construction, and the interface rests on three conditions:
    A service is refused with `ServiceIdentityRefused` and a delegate with
    `DelegateIdentityRefused`.
 
+A delegate stays refused until a verified token exchange exists and the architect rules on it
+(ruled 2026-12-14); an asserted on-behalf-of is never enough.
+
+**Result caps** (ruled 2026-12-14). Each implementation declares `RESULT_CAP`; its owner sets the
+number. An answered `discover`, `traverse` or `fetch_content` carries one `ExplorePage(items, cap,
+cut_short_by)`. `cut_short_by` says how many more entities passed the gate than the page holds,
+and counts only entities that passed. `count_accessible` is never cut short: a count that could
+not finish is `failed`.
+
 `traverse` takes no depth, so more than one hop cannot be asked for. Implementations run every
 read in the driver's read-only transaction mode.
 
@@ -1526,7 +1535,7 @@ read in the driver's read-only transaction mode.
 
 | outcome | when | rows | detail |
 |---|---|---|---|
-| ``answered`` | at least one match passes the gate | one ``EntityIdentity`` per match that passed | none |
+| ``answered`` | at least one match passes the gate | exactly one ``ExplorePage`` of ``EntityIdentity``, one per match that passed, up to the cap | none |
 | ``empty`` | no match passes the gate, whether nothing matched or every match was gated out | none | none |
 | ``failed`` | the store was asked and raised | none | required |
 | ``unreachable`` | the store could not be asked | none | required |
@@ -1536,7 +1545,7 @@ gated too:
 
 | outcome | when | rows | detail |
 |---|---|---|---|
-| ``answered`` | the start passes the gate and at least one neighbour does | one ``EntityIdentity`` per neighbour that passed | none |
+| ``answered`` | the start passes the gate and at least one neighbour does | exactly one ``ExplorePage`` of ``EntityIdentity``, one per neighbour that passed, up to the cap | none |
 | ``empty`` | the start is absent or gated out, or no neighbour passes the gate | none | none |
 | ``failed`` | the store was asked and raised | none | required |
 | ``unreachable`` | the store could not be asked | none | required |
@@ -1545,7 +1554,7 @@ gated too:
 
 | outcome | when | rows | detail |
 |---|---|---|---|
-| ``answered`` | at least one identity passes the gate | one ``EntityContent`` per identity that passed | none |
+| ``answered`` | at least one identity passes the gate | exactly one ``ExplorePage`` of ``EntityContent``, one per identity that passed, up to the cap | none |
 | ``empty`` | none passes, whether absent or gated out | none | none |
 | ``failed`` | the store was asked and raised | none | required |
 | ``unreachable`` | the store could not be asked | none | required |
@@ -1555,10 +1564,11 @@ gated too:
 | outcome | when | rows | detail |
 |---|---|---|---|
 | ``answered`` | the store was asked | exactly one row, an ``int`` of zero or more | none |
-| ``failed`` | the store was asked and raised | none | required |
+| ``failed`` | the store was asked and raised, or stopped before counting every match | none | required |
 | ``unreachable`` | the store could not be asked | none | required |
 
 Conformance: `check_graph_explore_contract(explore=..., fixture=ExploreFixture(...), read_audit=...)`.
 The fixture is the implementer's own: a visible entity, a hidden one, a hub joined to both, an
-absent uri, three name filters and two people. The check refuses a fixture that cannot tell a
+absent uri, three name filters, two people, and a second label holding more readable entities
+than `RESULT_CAP`. The check refuses a fixture that cannot tell a
 gate from no gate before trusting it.

@@ -21,7 +21,13 @@ import pytest
 from pydantic import ValidationError
 
 from iagent_mesh import interfaces
-from iagent_mesh.interfaces import MeshGraph, MeshVectors, VectorField
+from iagent_mesh.interfaces import (
+    EntityIdentity,
+    ExplorePage,
+    MeshGraph,
+    MeshVectors,
+    VectorField,
+)
 from iagent_mesh.results import OUTCOMES, MeshResult
 
 _DOC = Path(__file__).resolve().parents[1] / "docs" / "interfaces.md"
@@ -57,6 +63,10 @@ def _build(row: dict) -> MeshResult:
         rows = ({"acknowledgement": True},)
     elif row["rows"].startswith("one or more"):
         rows = (VectorField(name="doc_id", data_type="text"),)
+    elif row["rows"].startswith("exactly one ``ExplorePage``"):
+        rows = (ExplorePage(items=(EntityIdentity(uri="u", label="L"),), cap=1, cut_short_by=0),)
+    elif row["rows"].startswith("exactly one row, an ``int``"):
+        rows = (0,)
     else:
         pytest.fail(f"the rows cell says something this test cannot build: {row}")
 
@@ -116,6 +126,8 @@ def test_the_reads_were_found():
     assert set(TABLED) == {
         "MeshGraph.store_answers", "MeshVectors.store_answers",
         "MeshVectors.fields", "MeshVectors.collection_present",
+        "MeshGraphExplore.discover", "MeshGraphExplore.traverse",
+        "MeshGraphExplore.fetch_content", "MeshGraphExplore.count_accessible",
     }
 
 
@@ -136,7 +148,7 @@ def test_the_doc_and_the_docstrings_promise_the_same_outcomes():
         return [(r["outcome"].strip("`"), r["when"], r["rows"] == "none", r["detail"]) for r in rows]
 
     doc = [shape(t) for t in _tables(_DOC.read_text(encoding="utf-8"))]
-    assert len(doc) == 3
+    assert len(doc) == 7
     for name, rows in TABLED.items():
         assert shape(rows) in doc, f"{name}: docs/interfaces.md does not carry this table"
 
