@@ -848,7 +848,7 @@ constant a reader re-derives to compare against.
 | Protocol | Operation(s) | Notes |
 | --- | --- | --- |
 | `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)` | **Amended four times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open. |
-| `MeshVectorsWriter` | `write(initiator, *, collection, id, text, domains=(), vector_required=True)`; `relocate(initiator, *, collection, id, vector)`; `delete(initiator, *, collection, id)`; `has(initiator, *, collection, id)` | **Two methods on purpose for `write`/`relocate`.** `write` embeds `text` via the injected `Embedder`; `relocate` takes a precomputed vector for migration/backfill only. One method accepting either would make "supply your own vector" a normal-looking parameter on the everyday path. `delete` joined 2026-09-30; `has` joined 2026-10-07, opening v0.9.9 scope, giving this Protocol write/has/delete parity with `MeshGraphWriter`'s trio **in shape**, not in name — see `MeshVectorsWriter`'s own docstring for why it keeps `has` rather than adopting `has_node`'s `_node` suffix: it has no node/edge distinction on the same class to disambiguate against. |
+| `MeshVectorsWriter` | `write(initiator, *, collection, id, text, domains=(), vector_required=True)`; `write_with_payload(initiator, *, collection, id, text, payload, domains=(), vector_required=True)`; `relocate(initiator, *, collection, id, vector)`; `delete(initiator, *, collection, id)`; `has(initiator, *, collection, id)` | **Two methods on purpose for `write`/`relocate`.** `write` embeds `text` via the injected `Embedder`; `relocate` takes a precomputed vector for migration/backfill only. One method accepting either would make "supply your own vector" a normal-looking parameter on the everyday path. `write_with_payload` joined 2026-12-14: it stores a payload with the object, and each write replaces the whole object. `delete` joined 2026-09-30; `has` joined 2026-10-07, opening v0.9.9 scope, giving this Protocol write/has/delete parity with `MeshGraphWriter`'s trio **in shape**, not in name — see `MeshVectorsWriter`'s own docstring for why it keeps `has` rather than adopting `has_node`'s `_node` suffix: it has no node/edge distinction on the same class to disambiguate against. |
 | `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. |
 
 #### `MeshGraphWriter` — identity separate from payload, ruled 2026-09-29
@@ -965,6 +965,52 @@ v0.9.9 the SDK carries the contract ahead of any store or caller adopting it.
 failure refuses the write rather than silently landing without a vector.
 Passing `vector_required=False` is the caller opting into a degraded write at
 *this* call; the writer must never decide that on its own.
+
+#### `MeshVectorsWriter.write_with_payload`, and how an id becomes a key
+
+```python
+def write_with_payload(
+    self, initiator, *, collection: str, id: str, text: str,
+    payload: Mapping[str, PayloadValue], domains: Sequence[str] = (), vector_required: bool = True,
+) -> MeshWriteResult
+```
+
+It upserts one object as `write` does (same embedding, same `vector_required`, same identity
+gate) and stores `payload` with it. It is a new method, not a keyword on `write`, because the
+Protocol has shipped since 0.9.5: a keyword would let an implementation without it pass
+`isinstance` and then raise `TypeError` at the call. `write` is `write_with_payload` with an empty
+payload.
+
+`PayloadValue = Union[str, bool, datetime, tuple[str, ...]]`: a string, a boolean, a
+timezone-aware datetime, or a sequence of strings. A list is accepted and reads back as the same
+strings. A bare `str` is a string, never a sequence.
+
+**Each write replaces the whole object.** After it, the object holds exactly this write's payload
+plus what the writer sets itself. A key an earlier write carried and this one omits is gone. A
+caller that omits a key on purpose, meaning "not declared", must not find an older value still
+there. A merge would leave it.
+
+**Refused, before the store is touched, with a detail naming the key:** a key the writer sets
+itself (its text, domains or id property, or anything else it stamps; each implementation names
+its own and documents them), and a value that is not a `PayloadValue` (an int, float, mapping,
+None, or a datetime without a timezone). `written_without_vector` (only through
+`vector_required=False`) stores the payload too.
+
+**How an id becomes a key.** `id` is the caller's name for the object. When `id` is already a key
+the store accepts unchanged (for a store keyed by UUID, a UUID in canonical lower-case form), the
+writer stores the object under exactly that key. Otherwise the writer derives the key from
+`(collection, id)` by a rule it documents and never changes. `write`, `write_with_payload`,
+`relocate`, `delete` and `has` all turn an id into a key the same way. A collection that already
+holds rows written under another derivation keeps its keys when the caller passes each row's
+existing key as `id`.
+
+Two conformance arms check this:
+
+- `check_vectors_writer_payload_contract`: the payload is stored as written, a second write
+  replaces rather than merges, refusals name the key and leave the store alone, and a plain
+  `write` leaves no payload.
+- `check_vectors_writer_key_contract`: a key-shaped id is stored verbatim, a natural id maps to
+  one key, and `write`, `write_with_payload`, `relocate`, `has` and `delete` all find it.
 
 ### `JenaOntologyWriter` — the reference implementation
 

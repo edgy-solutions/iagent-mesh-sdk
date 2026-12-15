@@ -150,7 +150,7 @@ def test_MeshVectorsWriter_declares_write_and_relocate_as_SEPARATE_methods():
     see `MeshVectorsWriter`'s own docstring for why that parity keeps this Protocol's short
     names rather than adopting the graph writer's `_node`-suffixed ones."""
     names = {n for n in dir(MeshVectorsWriter) if not n.startswith("_")}
-    assert names == {"write", "relocate", "delete", "has"}
+    assert names == {"write", "write_with_payload", "relocate", "delete", "has"}
 
 
 def test_write_defaults_vector_required_to_True():
@@ -158,6 +158,30 @@ def test_write_defaults_vector_required_to_True():
 
     sig = inspect.signature(MeshVectorsWriter.write)
     assert sig.parameters["vector_required"].default is True
+
+
+def test_write_with_payload_signature_and_write_is_unchanged():
+    """`write_with_payload` is keyword-only after initiator with a required payload, and `write`
+    keeps the five parameters it has always had."""
+    import inspect
+
+    from iagent_mesh.write_results import MeshWriteResult
+
+    sig = inspect.signature(MeshVectorsWriter.write_with_payload)
+    params = list(sig.parameters.values())
+    assert [p.name for p in params] == [
+        "self", "initiator", "collection", "id", "text", "payload", "domains", "vector_required",
+    ]
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in params[2:])
+    assert sig.parameters["payload"].default is inspect.Parameter.empty
+    assert sig.parameters["domains"].default == ()
+    assert sig.parameters["vector_required"].default is True
+    assert sig.return_annotation in (MeshWriteResult, "MeshWriteResult")
+
+    write = inspect.signature(MeshVectorsWriter.write)
+    assert [p.name for p in list(write.parameters.values())[2:]] == [
+        "collection", "id", "text", "domains", "vector_required",
+    ]
 
 
 def test_relocate_takes_a_vector_and_NOT_text():

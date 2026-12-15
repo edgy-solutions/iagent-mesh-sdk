@@ -6,6 +6,16 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased — no version assigned
+
+### Added
+- `MeshVectorsWriter.write_with_payload` upserts an object as `write` does and stores a payload with it. Each write replaces the whole object, and a key the writer sets itself or a value outside `PayloadValue` is refused with a detail naming the key.
+- `PayloadValue`, the value types a vectors payload carries: a string, a boolean, a timezone-aware datetime, or a sequence of strings. It is exported from the package root.
+- `check_vectors_writer_payload_contract` and `check_vectors_writer_key_contract`, the conformance arms for the payload rules and for how an id becomes a key. Both are exported from the package root. Asked for by invincible-agent/lane/sdk.
+
+### Changed
+- `MeshVectorsWriter`'s text now says how an id becomes a key (an id that is already a key is stored unchanged, any other id is derived the same way by every method) and that `write` is `write_with_payload` with an empty payload. No existing signature changes.
+
 ## 0.9.31 — released 2026-12-13
 
 Text and tests only. No signature, type or runtime behaviour changes.

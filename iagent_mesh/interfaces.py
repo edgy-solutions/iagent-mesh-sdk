@@ -55,8 +55,17 @@ Only the first is checkable offline. The second needs a real write and lives in 
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import MappingProxyType
-from typing import Literal, Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import (
+    Literal,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    Union,
+    runtime_checkable,
+)
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -89,6 +98,7 @@ __all__ = [
     "EdgeIdentityFilter",
     "MeshGraphWriter",
     "MeshVectorsWriter",
+    "PayloadValue",
     "MeshOntologyWriter",
 ]
 
@@ -1645,6 +1655,12 @@ class MeshGraphWriter(Protocol):
         """
 
 
+#: The value types a vectors payload carries: a string, a boolean, a timezone-aware datetime, or
+#: a sequence of strings (a list is accepted and reads back as the same strings; a bare str is a
+#: string, never a sequence). Anything else is refused.
+PayloadValue = Union[str, bool, datetime, tuple[str, ...]]
+
+
 @runtime_checkable
 class MeshVectorsWriter(Protocol):
     """Upsert and relocate within a declared collection. **THE EMBEDDING CONTRACT IS SYMMETRIC
@@ -1681,6 +1697,19 @@ class MeshVectorsWriter(Protocol):
     `_node` suffix on the graph writer's trio exists to tell those three apart from
     `write_edge`/`has_edges`/`delete_edges` on the SAME Protocol, a problem this Protocol does
     not have.
+
+    **Amended 2026-12-14: ``write_with_payload``, and how an id becomes a key.** This Protocol has
+    shipped in tagged releases since 0.9.5, so carrying properties is a new method rather than a
+    new keyword on ``write``. A keyword would let an implementation without it pass ``isinstance``
+    and then raise ``TypeError`` at the call.
+
+    ``id`` is the caller's name for the object. When ``id`` is already a key the store accepts
+    unchanged (for a store keyed by UUID, a UUID in canonical lower-case form), the writer stores
+    the object under exactly that key. Otherwise the writer derives the key from ``(collection,
+    id)`` by a rule it documents and never changes. ``write``, ``write_with_payload``,
+    ``relocate``, ``delete`` and ``has`` all turn an id into a key the same way. A collection that
+    already holds rows written under another derivation keeps its keys when the caller passes each
+    row's existing key as ``id``.
     """
 
     def write(
@@ -1701,6 +1730,39 @@ class MeshVectorsWriter(Protocol):
         vector, which is the sixty-seven-day silent-BM25 defect replayed at write time. Passing
         ``vector_required=False`` is the caller saying, at this call, that a vectorless write is
         acceptable; the writer must never decide that on its own.
+
+        ``write`` is ``write_with_payload`` with an empty payload: a ``write`` after a
+        ``write_with_payload`` leaves the object with no payload.
+        """
+
+    def write_with_payload(
+        self,
+        initiator: Initiator,
+        *,
+        collection: str,
+        id: str,
+        text: str,
+        payload: Mapping[str, PayloadValue],
+        domains: Sequence[str] = (),
+        vector_required: bool = True,
+    ) -> MeshWriteResult:
+        """Upsert one object as ``write`` does, and store ``payload`` with it. The embedding, the
+        meaning of ``vector_required`` and the identity gate are the same as ``write``'s.
+
+        Each write replaces the whole object. After it, the object holds exactly this write's
+        payload plus what the writer sets itself. A key an earlier write carried and this one
+        omits is gone. A caller that omits a key on purpose, meaning "not declared", must not find
+        an older value still there.
+
+        Refused before the store is touched, with a detail naming the key:
+
+        - a key the writer sets itself (its text, domains or id property, or anything else it
+          stamps; each implementation names its own and documents them);
+        - a value that is not a :data:`PayloadValue` (an int, float, mapping, None, or a datetime
+          without a timezone).
+
+        ``written_without_vector`` (only through ``vector_required=False``) stores the payload
+        too.
         """
 
     def relocate(
