@@ -6,7 +6,7 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## 0.9.32 — unreleased
+## 0.9.32 — released 2026-12-16
 
 Text and tests only. No signature, type or runtime behaviour changes.
 
