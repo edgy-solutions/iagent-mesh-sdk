@@ -955,7 +955,13 @@ class MeshVectors(Protocol):
         | ``answered`` | the collection exists | exactly one acknowledgement row, ``{"collection": <name>, "present": True}`` | none |
         | ``empty`` | the store was asked, and there is no such collection | none | none |
         | ``failed`` | the store was asked and raised | none | required |
-        | ``unreachable`` | the store could not be asked | none | required |
+        | ``unreachable`` | the store could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+        **AMENDED IN 0.9.32, ARCHITECT RULING 2026-12-15.** A gateway in front of the store (a
+        proxy or load balancer) that answers 502, 503 or 504 has not reached the store, so the
+        read is ``unreachable``: the remedy is the deployment's, not the query's. Only those three
+        statuses move; every other row is unchanged.
+        :class:`~iagent_mesh.writers.jena.JenaOntologyWriter` already drew the line here.
         """
 
     def fields(self, initiator: Initiator, *, collection: str) -> MeshResult:
@@ -984,7 +990,7 @@ class MeshVectors(Protocol):
         | ``empty`` | the collection exists and declares no properties | none | none |
         | ``failed`` | there is no such collection | none | required, and it names the collection |
         | ``failed`` | the store was asked and raised | none | required |
-        | ``unreachable`` | the store could not be asked | none | required |
+        | ``unreachable`` | the store could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
 
         **AN ABSENT COLLECTION IS ``failed``, NOT ``empty``.** ``empty`` is a successful answer
         about a collection that is there. A collection that is not there has no properties to
@@ -996,6 +1002,12 @@ class MeshVectors(Protocol):
         **CORRECTED IN 0.9.31.** 0.9.30 promised ``answered`` with no rows for a collection that
         declares none, which :class:`MeshResult` refuses, and it did not say what an absent
         collection returns.
+
+        **AMENDED IN 0.9.32, ARCHITECT RULING 2026-12-15.** A gateway in front of the store (a
+        proxy or load balancer) that answers 502, 503 or 504 has not reached the store, so the
+        read is ``unreachable``: the remedy is the deployment's, not the query's. Only those three
+        statuses move; every other row is unchanged.
+        :class:`~iagent_mesh.writers.jena.JenaOntologyWriter` already drew the line here.
         """
 
     def store_answers(self) -> MeshResult:

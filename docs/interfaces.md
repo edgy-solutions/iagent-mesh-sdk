@@ -416,7 +416,7 @@ What `fields` returns, corrected in 0.9.31:
 | `empty` | the collection exists and declares no properties | none | none |
 | `failed` | there is no such collection | none | required, and it names the collection |
 | `failed` | the store was asked and raised | none | required |
-| `unreachable` | the store could not be asked | none | required |
+| `unreachable` | the store could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
 
 An absent collection is `failed` because `empty` is a successful answer about a collection that
 is there. A caller that must branch on absence asks `collection_present`; it does not parse
@@ -429,7 +429,12 @@ What `collection_present` returns:
 | `answered` | the collection exists | exactly one acknowledgement row, `{"collection": <name>, "present": True}` | none |
 | `empty` | the store was asked, and there is no such collection | none | none |
 | `failed` | the store was asked and raised | none | required |
-| `unreachable` | the store could not be asked | none | required |
+| `unreachable` | the store could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+A gateway in front of the store (a proxy or load balancer) that answers 502, 503 or 504 has not
+reached the store, so `fields` and `collection_present` report `unreachable`: the remedy is the
+deployment's, not the query's. Only those three statuses move; every other row is unchanged.
+Ruled by the architect on 2026-12-15, in 0.9.32; `JenaOntologyWriter` already drew the line here.
 
 **`store_answers` and `close` (0.9.30, on both `MeshGraph` and `MeshVectors`) close the gap
 that had `ontology_service` calling `is_ready()` / `verify_connectivity()` / `client.close()` /
