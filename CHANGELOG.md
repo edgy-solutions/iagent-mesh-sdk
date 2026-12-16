@@ -6,6 +6,22 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## 0.9.32 — released 2026-12-16
+
+Text and tests only. No signature, type or runtime behaviour changes.
+
+### Changed
+- `MeshVectors.collection_present` and `MeshVectors.fields` (`iagent_mesh/interfaces.py`,
+  `docs/interfaces.md`): a gateway in front of the store that answers 502, 503 or 504 is now
+  `unreachable`, not `failed`. Such a gateway has not reached the store, so the remedy is the
+  deployment's. Only those three statuses move; every other row is unchanged. `JenaOntologyWriter`
+  already drew the line here. Ruled by the architect on 2026-12-15, after the review of
+  `invincible-agent` #812 asked the question.
+
+### Added
+- `tests/test_documented_outcomes.py`: a test that both tables put 502, 503 and 504 under
+  `unreachable` and not under `failed`.
+
 ## 0.9.31 — released 2026-12-13
 
 Text and tests only. No signature, type or runtime behaviour changes.
