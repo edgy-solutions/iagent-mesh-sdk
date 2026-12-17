@@ -1249,6 +1249,7 @@ def check_vectors_writer_embed_reuse_contract(
     vector: Sequence[float],
     embed_calls: Callable[[], int],
     other_embed_calls: Callable[[], int],
+    failing_embed_calls: Callable[[], int],
     stored_vector: Callable[[str, str], Optional[Sequence[float]]],
 ) -> None:
     """Embed reuse: a write whose embed key equals the stored one reuses the stored vector and
@@ -1257,8 +1258,11 @@ def check_vectors_writer_embed_reuse_contract(
     All three writers share one store. ``writer_with_other_embedder``'s embedder has a different
     identity (another model or version) and the same dimension. ``writer_with_failing_embedder``'s
     embedder has the SAME identity as ``writer``'s, but every call raises. ``embed_calls()``
-    returns how many times ``writer``'s embedder has been called so far, and ``other_embed_calls()``
-    does the same for the other writer. ``vector`` has the writer's dimension; it is used for
+    returns how many times ``writer``'s embedder has been called so far, a failing call included;
+    ``other_embed_calls()`` does the same for the other writer, and ``failing_embed_calls()`` for the
+    failing writer. ``embed_calls`` and ``other_embed_calls`` must be separate counters;
+    ``failing_embed_calls`` may share ``embed_calls``'s counter when the two writers share one
+    embedder identity. ``vector`` has the writer's dimension; it is used for
     ``relocate``. ``id`` must not exist before the first write, and ``text`` must differ from
     ``changed_text``. If the other embedder's identity equals the writer's, step 5 reports a defect
     that is the fixture's. ``stored_vector(collection, id)`` reads the vector the store holds for
@@ -1337,8 +1341,8 @@ def check_vectors_writer_embed_reuse_contract(
          other_embed_calls, "written", 1, "reused a vector made by another embedder",
          use_text=changed_text)
     if embed_calls() != mine:
-        _fail(op, "step 5: the first writer's embedder was called by a write through the other "
-                  "writer. The fixture's counters are not separate")
+        _fail(op, "fixture error: in step 5 a write through the other writer moved "
+                  "embed_calls. The fixture's counters are not separate")
     # ── 6: back to the first embedder, whose vector was replaced in step 5 ──
     step("step 6, the first embedder after another embedder wrote", writer, embed_calls,
          "written", 1, "reused a vector made by another embedder", use_text=changed_text)
@@ -1359,9 +1363,9 @@ def check_vectors_writer_embed_reuse_contract(
     embedded = held()
 
     # ── 9: reuse with the embedder down ──
-    step("step 9, a reuse with the embedder down", writer_with_failing_embedder, embed_calls,
-         "written", 0,
-         "a write that needed no embedding was refused because the embedder is down",
+    step("step 9, a reuse with the embedder down", writer_with_failing_embedder,
+         failing_embed_calls, "written", 0,
+         "a write that needed no embedding called the embedder",
          payload={"state": "complete"})
     kept("step 9, a reuse with the embedder down", embedded)
 

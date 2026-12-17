@@ -202,19 +202,25 @@ def _trio(cls=_Writer):
     store = {}
     good, other, bad = _Embedder(fail=False), _Embedder(fail=False, identity=("other", "v2", DIM)), \
         _Embedder(fail=True)
-    return (store, cls(store, good), cls(store, other), cls(store, bad), good, other)
+    return (store, cls(store, good), cls(store, other), cls(store, bad), good, other, bad)
 
 
 def _run_reuse(cls=_Writer, *, text="hello", changed_text="hello, changed", id=NATURAL,
-               prestore=False) -> None:
-    store, writer, other, failing, good, other_e = _trio(cls)
+               prestore=False, one_counter=False) -> None:
+    store, writer, other, failing, good, other_e, bad = _trio(cls)
+
+    def shared():  # one counter that both embedders move
+        return good.calls + other_e.calls
+
     if prestore:
         store.setdefault(COLLECTION, {})[writer._key("write", COLLECTION, id)] = {
             "own": {}, "vector": [0.1] * DIM, "payload": {}}
     check_vectors_writer_embed_reuse_contract(
         writer=writer, writer_with_other_embedder=other, writer_with_failing_embedder=failing,
         initiator=PERSON, collection=COLLECTION, id=id, text=text, changed_text=changed_text,
-        vector=[0.3] * DIM, embed_calls=lambda: good.calls, other_embed_calls=lambda: other_e.calls,
+        vector=[0.3] * DIM, embed_calls=shared if one_counter else (lambda: good.calls),
+        other_embed_calls=shared if one_counter else (lambda: other_e.calls),
+        failing_embed_calls=lambda: bad.calls,
         stored_vector=lambda c, i: (store.get(c, {}).get(writer._key("has", c, i)) or {}).get(
             "vector"),
     )
@@ -307,6 +313,45 @@ class _WritesBeforeRefusing(_Writer):
         self._put(collection, key, id, text, domains, [0.1] * DIM, {})
 
 
+class _WritesBeforeRefusingAFailedEmbed(_Writer):
+    """Writes the object without a vector, then reports the failed embed as refused."""
+    def _write(self, op, initiator, collection, id, text, payload, domains, vector_required):
+        res = super()._write(op, initiator, collection, id, text, payload, domains,
+                             vector_required)
+        if res.outcome == "refused" and res.detail.startswith("embed failed"):
+            self._put(collection, self._key(op, collection, id), id, text, domains, None, payload)
+        return res
+
+
+class _IgnoresVectorRequired(_Writer):
+    """Writes without a vector on a failed embed whatever vector_required says."""
+    def _write(self, op, initiator, collection, id, text, payload, domains, vector_required):
+        return super()._write(op, initiator, collection, id, text, payload, domains, False)
+
+
+class _KeepsOldValues(_Writer):
+    """Drops a key the new write leaves out, but keeps the old value of a key in both."""
+    def _put(self, collection, key, id, text, domains, vector, payload, embed_key=None):
+        old = self.store.get(collection, {}).get(key, {}).get("payload", {})
+        payload = {k: old.get(k, v) for k, v in payload.items()}
+        super()._put(collection, key, id, text, domains, vector, payload, embed_key)
+
+
+class _AcceptsFloat(_Writer):
+    def _check_value(self, key, value):
+        return isinstance(value, float) or super()._check_value(key, value)
+
+
+class _AcceptsMapping(_Writer):
+    def _check_value(self, key, value):
+        return isinstance(value, dict) or super()._check_value(key, value)
+
+
+class _AcceptsMixedSequence(_Writer):
+    def _check_value(self, key, value):
+        return isinstance(value, (list, tuple)) or super()._check_value(key, value)
+
+
 class _AcceptsInt(_Writer):
     def _check_value(self, key, value):
         return isinstance(value, int) and not isinstance(value, bool) or super()._check_value(key, value)
@@ -349,7 +394,14 @@ class _PlainWriteKeepsPayload(_Writer):
         (_StoresNoPayload, r"payload was not stored as written"),
         (_AcceptsReserved, r"the writer's own key 'text' produced outcome='written', not 'refused'"),
         (_RefusesWithoutNamingKey, r"did not name the key 'text'.*must name the key"),
-        (_WritesBeforeRefusing, r"touched the store"),
+        (_WritesBeforeRefusing, r"refusal of .* touched the store"),
+        (_WritesBeforeRefusingAFailedEmbed, r"the refusal on a failed embed touched the store"),
+        (_IgnoresVectorRequired,
+         r"vector_required at its default produced outcome='written_without_vector'"),
+        (_KeepsOldValues, r"did not replace the payload"),
+        (_AcceptsFloat, r"key 'ratio' holding a float produced outcome='written', not 'refused'"),
+        (_AcceptsMapping, r"key 'nested' holding a dict produced outcome='written'"),
+        (_AcceptsMixedSequence, r"key 'mixed' holding a tuple produced outcome='written'"),
         (_AcceptsInt, r"key 'count' holding a int produced outcome='written', not 'refused'"),
         (_AcceptsNaiveDatetime, r"key 'naive' holding a datetime produced outcome='written'"),
         (_AcceptsNone, r"key 'missing' holding a NoneType produced outcome='written'"),
@@ -399,6 +451,12 @@ class _DeleteDerivesElsewhere(_Writer):
         return super()._key(op, collection, id)
 
 
+class _HasAnswersForAnyId(_Writer):
+    def has(self, initiator, *, collection, id):
+        initiator.require_person_or_delegate("vectors.has")
+        return MeshResult.answered([{"collection": collection, "id": id}])
+
+
 class _RelocateCreatesANewObject(_Writer):
     def relocate(self, initiator, *, collection, id, vector):
         key = _derive(collection, id, "other:") if not _canonical(id) else id
@@ -417,6 +475,7 @@ class _RelocateCreatesANewObject(_Writer):
         (_HasDerivesElsewhere, r"vectors\.has: has of 'doc/alpha' produced 'empty'"),
         (_DeleteDerivesElsewhere, r"vectors\.delete: the key .* is still stored after delete"),
         (_RelocateCreatesANewObject, r"vectors\.relocate: relocate of 'doc/alpha' added keys"),
+        (_HasAnswersForAnyId, r"vectors\.has: has of .* after delete produced 'answered', not 'empty'"),
     ],
     ids=lambda v: v.__name__ if isinstance(v, type) else None,
 )
@@ -505,6 +564,50 @@ class _ReuseDropsVector(_Writer):
         return self._embedder.embed(text), embed_key
 
 
+class _PlainWriteReuseDropsVector(_Writer):
+    """write_with_payload keeps a reused vector; plain write reuses but stores none."""
+    def _embed(self, existing, text, op):
+        embed_key = self._embed_key(text)
+        reused = self._reusable(existing, embed_key, op)
+        if reused is not None:
+            return (None if op == "write" else reused), embed_key
+        return self._embedder.embed(text), embed_key
+
+
+class _ProbesEmbedderAfterAFailure(_Writer):
+    """After an embed fails, calls the embedder again before the next write looks for a reuse."""
+    _failed = False
+
+    def _embed(self, existing, text, op):
+        if self._failed:
+            try:
+                self._embedder.embed(text)
+                self._failed = False
+            except Exception:
+                pass
+        try:
+            return super()._embed(existing, text, op)
+        except Exception:
+            self._failed = True
+            raise
+
+
+class _BreakerWritesNoVectorAsWritten(_Writer):
+    """After an embed fails, skips the embedder and writes without a vector, reporting written."""
+    _open = False
+
+    def _write(self, op, initiator, collection, id, text, payload, domains, vector_required):
+        if self._open:
+            initiator.require_person_or_delegate(f"vectors.{op}")
+            self._put(collection, self._key(op, collection, id), id, text, domains, None, payload)
+            return MeshWriteResult.written()
+        res = super()._write(op, initiator, collection, id, text, payload, domains,
+                             vector_required)
+        if (res.detail or "").startswith("embed failed"):
+            self._open = True
+        return res
+
+
 @pytest.mark.parametrize(
     "cls,pattern",
     [
@@ -516,6 +619,13 @@ class _ReuseDropsVector(_Writer):
         (_RelocateKeepsEmbedKey, r"step 7.*reused a relocated vector"),
         (_UnvectoredStoresEmbedKey, r"step 8.*reused a vector that was never stored"),
         (_ReuseStillCallsEmbedder, r"step 2.*embedded again"),
+        (_PlainWriteReuseDropsVector, r"step 3.*reused the stored vector but did not keep it"),
+        (_ProbesEmbedderAfterAFailure,
+         r"step 9, a reuse with the embedder down: a write that needed no embedding called the "
+         r"embedder"),
+        (_BreakerWritesNoVectorAsWritten,
+         r"step 9, a reuse with the embedder down: the write reused the stored vector but did "
+         r"not keep it \(the store now holds no vector\)"),
     ],
     ids=lambda v: v.__name__ if isinstance(v, type) else None,
 )
@@ -535,6 +645,12 @@ def test_the_embed_reuse_arm_refuses_a_fixture_whose_id_already_exists():
     """An id already in the store before the first write is a fixture error."""
     with pytest.raises(ConformanceFailure, match="fixture error: .* already exists"):
         _run_reuse(prestore=True)
+
+
+def test_the_embed_reuse_arm_refuses_a_fixture_whose_two_counters_are_one():
+    """One counter passed as both embed_calls and other_embed_calls is a fixture error."""
+    with pytest.raises(ConformanceFailure, match="fixture error: .*counters are not separate"):
+        _run_reuse(one_counter=True)
 
 
 def test_a_payload_carrying_embed_key_is_refused_by_the_fake():
