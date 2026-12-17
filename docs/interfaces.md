@@ -971,7 +971,7 @@ failure refuses the write rather than silently landing without a vector.
 Passing `vector_required=False` is the caller opting into a degraded write at
 *this* call; the writer must never decide that on its own.
 
-#### `MeshVectorsWriter.write_with_payload`, and how an id becomes a key
+#### `MeshVectorsWriter.write_with_payload`, how an id becomes a key, and embed reuse
 
 ```python
 def write_with_payload(
@@ -1009,13 +1009,26 @@ writer stores the object under exactly that key. Otherwise the writer derives th
 holds rows written under another derivation keeps its keys when the caller passes each row's
 existing key as `id`.
 
-Two conformance arms check this:
+**Embed reuse (amended 2026-12-16).** With each object it embeds, the writer stores an *embed key*
+computed from everything that feeds the embedding: the text, the embedder's identity (its model,
+the model's version and the dimension), and any prefix or instruction the writer adds. Each
+implementation documents what its key covers. When `write` or `write_with_payload` finds the
+object at that id already holding a vector stored under an equal embed key, it reuses that vector
+and does not call the embedder; otherwise it embeds. A reused vector is `written`, even when the
+embedder is down. `relocate` removes the stored embed key, because the vector no longer comes
+from the embedder, and `written_without_vector` stores none. The embed key is one of the
+writer's own properties, so a payload carrying its name is refused.
+
+Three conformance arms check this:
 
 - `check_vectors_writer_payload_contract`: the payload is stored as written, a second write
   replaces rather than merges, refusals name the key and leave the store alone, and a plain
   `write` leaves no payload.
 - `check_vectors_writer_key_contract`: a key-shaped id is stored verbatim, a natural id maps to
   one key, and `write`, `write_with_payload`, `relocate`, `has` and `delete` all find it.
+- `check_vectors_writer_embed_reuse_contract`: a write whose embed key matches reuses the stored
+  vector and keeps it, without calling the embedder, even when the embedder is down. A changed
+  text, another embedder, a `relocate` and a vectorless write each lead the next write to embed.
 
 ### `JenaOntologyWriter` — the reference implementation
 

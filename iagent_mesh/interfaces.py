@@ -1722,6 +1722,16 @@ class MeshVectorsWriter(Protocol):
     ``relocate``, ``delete`` and ``has`` all turn an id into a key the same way. A collection that
     already holds rows written under another derivation keeps its keys when the caller passes each
     row's existing key as ``id``.
+
+    **Amended 2026-12-16: embed reuse.** With each object it embeds, the writer stores an *embed key*
+    computed from everything that feeds the embedding: the text, the embedder's identity (its model,
+    the model's version and the dimension), and any prefix or instruction the writer adds. Each
+    implementation documents what its key covers. When ``write`` or ``write_with_payload`` finds the
+    object at that id already holding a vector stored under an equal embed key, it reuses that vector
+    and does not call the embedder; otherwise it embeds. A reused vector is ``written``, even when the
+    embedder is down. ``relocate`` removes the stored embed key, because the vector no longer comes
+    from the embedder, and ``written_without_vector`` stores none. The embed key is one of the
+    writer's own properties, so a payload carrying its name is refused.
     """
 
     def write(
@@ -1758,8 +1768,9 @@ class MeshVectorsWriter(Protocol):
         domains: Sequence[str] = (),
         vector_required: bool = True,
     ) -> MeshWriteResult:
-        """Upsert one object as ``write`` does, and store ``payload`` with it. The embedding, the
-        meaning of ``vector_required`` and the identity gate are the same as ``write``'s.
+        """Upsert one object as ``write`` does, and store ``payload`` with it. The embedding (embed
+        reuse included), the meaning of ``vector_required`` and the identity gate are the same as
+        ``write``'s.
 
         Each write replaces the whole object. After it, the object holds exactly this write's
         payload plus what the writer sets itself. A key an earlier write carried and this one

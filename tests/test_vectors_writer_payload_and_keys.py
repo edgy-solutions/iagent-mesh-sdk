@@ -5,6 +5,7 @@ each must be caught by the arm that exists for it.
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime, timezone
 
@@ -13,6 +14,7 @@ import pytest
 from iagent_mesh import MeshVectorsWriter, PayloadValue
 from iagent_mesh.conformance import (
     ConformanceFailure,
+    check_vectors_writer_embed_reuse_contract,
     check_vectors_writer_key_contract,
     check_vectors_writer_payload_contract,
 )
@@ -24,21 +26,28 @@ PERSON = Initiator(subject="alice", kind="person")
 COLLECTION = "docs"
 KEY_SHAPED = "11111111-1111-4111-8111-111111111111"
 NATURAL = "doc/alpha"
-RESERVED = frozenset({"text", "domains", "mesh_id"})
+RESERVED = frozenset({"text", "domains", "mesh_id", "embed_key"})
 DIM = 3
 
 
 class _Embedder:
-    def __init__(self, *, fail: bool) -> None:
+    """Counts every call, including a failing one, before it raises."""
+
+    def __init__(self, *, fail: bool, identity=("test-model", "v1", DIM)) -> None:
         self._fail = fail
+        self._identity = identity
+        self.calls = 0
 
     def embed(self, text: str):
+        self.calls += 1
         if self._fail:
             raise RuntimeError("embed endpoint down")
-        return [0.1] * DIM
+        # Depends on the identity and the text, so a vector kept and a vector replaced differ.
+        digest = hashlib.sha256(repr((self._identity, text)).encode()).digest()
+        return [b / 255 for b in digest[:DIM]]
 
     def identity(self):
-        return ("test-model", "v1", DIM)
+        return self._identity
 
 
 def _canonical(s: str) -> bool:
@@ -54,7 +63,8 @@ def _derive(collection: str, id: str, ns: str = "") -> str:
 
 class _Writer:
     """The reference: keys are canonical lower-case UUID strings, each write replaces the whole
-    object, and the writer's own keys are `text`, `domains` and `mesh_id`."""
+    object, and the writer's own keys are `text`, `domains`, `mesh_id` and `embed_key` (a sha256
+    over the embedder's identity and the text; a stored vector with an equal key is reused)."""
 
     def __init__(self, store: dict, embedder: _Embedder) -> None:
         self.store = store  # {collection: {key: object}}
@@ -89,9 +99,33 @@ class _Writer:
     def _normal(self, payload) -> dict:
         return {k: tuple(v) if isinstance(v, list) else v for k, v in payload.items()}
 
-    def _put(self, collection, key, id, text, domains, vector, payload) -> None:
+    # -- embed reuse: one hook each, so a defect can break just one --
+    def _embed_key(self, text: str) -> str:
+        return hashlib.sha256(repr((self._embedder.identity(), text)).encode()).hexdigest()
+
+    def _reusable(self, existing, embed_key, op: str = "write_with_payload"):
+        """The stored vector to reuse, or None."""
+        if existing is None or existing["vector"] is None:
+            return None
+        if existing["own"].get("embed_key") != embed_key:
+            return None
+        return existing["vector"]
+
+    def _unvectored_embed_key(self, embed_key):
+        return None
+
+    def _embed(self, existing, text, op):
+        """The vector for this write: reused if the hook allows, else embedded (may raise)."""
+        embed_key = self._embed_key(text)
+        reused = self._reusable(existing, embed_key, op)
+        if reused is not None:
+            return reused, embed_key
+        return self._embedder.embed(text), embed_key
+
+    def _put(self, collection, key, id, text, domains, vector, payload, embed_key=None) -> None:
         self.store.setdefault(collection, {})[key] = {
-            "own": {"text": text, "domains": tuple(domains), "mesh_id": id},
+            "own": {"text": text, "domains": tuple(domains), "mesh_id": id,
+                    "embed_key": embed_key},
             "vector": vector,
             "payload": self._normal(payload),
         }
@@ -114,14 +148,16 @@ class _Writer:
         if detail is not None:
             self._on_refusal(collection, key, id, text, domains)
             return MeshWriteResult.refused(self._refusal_text(detail))
+        existing = self.store.get(collection, {}).get(key)
         try:
-            vector = self._embedder.embed(text)
+            vector, embed_key = self._embed(existing, text, op)
         except Exception as exc:
             if vector_required:
                 return MeshWriteResult.refused(f"embed failed: {exc}")
-            self._put(collection, key, id, text, domains, None, self._unvectored(payload))
+            self._put(collection, key, id, text, domains, None, self._unvectored(payload),
+                      self._unvectored_embed_key(self._embed_key(text)))
             return MeshWriteResult.written_without_vector(f"embed failed: {exc}")
-        self._put(collection, key, id, text, domains, vector, payload)
+        self._put(collection, key, id, text, domains, vector, payload, embed_key)
         return MeshWriteResult.written()
 
     def _refusal_text(self, detail: str) -> str:
@@ -139,7 +175,11 @@ class _Writer:
         if obj is None:
             return MeshWriteResult.refused(f"no object at id {id!r} to relocate")
         obj["vector"] = list(vector)
+        self._on_relocate(obj)
         return MeshWriteResult.written()
+
+    def _on_relocate(self, obj) -> None:
+        obj["own"]["embed_key"] = None
 
     def delete(self, initiator, *, collection, id):
         initiator.require_person_or_delegate("vectors.delete")
@@ -156,6 +196,28 @@ class _Writer:
 def _pair(cls=_Writer):
     store: dict = {}
     return store, cls(store, _Embedder(fail=False)), cls(store, _Embedder(fail=True))
+
+
+def _trio(cls=_Writer):
+    store = {}
+    good, other, bad = _Embedder(fail=False), _Embedder(fail=False, identity=("other", "v2", DIM)), \
+        _Embedder(fail=True)
+    return (store, cls(store, good), cls(store, other), cls(store, bad), good, other)
+
+
+def _run_reuse(cls=_Writer, *, text="hello", changed_text="hello, changed", id=NATURAL,
+               prestore=False) -> None:
+    store, writer, other, failing, good, other_e = _trio(cls)
+    if prestore:
+        store.setdefault(COLLECTION, {})[writer._key("write", COLLECTION, id)] = {
+            "own": {}, "vector": [0.1] * DIM, "payload": {}}
+    check_vectors_writer_embed_reuse_contract(
+        writer=writer, writer_with_other_embedder=other, writer_with_failing_embedder=failing,
+        initiator=PERSON, collection=COLLECTION, id=id, text=text, changed_text=changed_text,
+        vector=[0.3] * DIM, embed_calls=lambda: good.calls, other_embed_calls=lambda: other_e.calls,
+        stored_vector=lambda c, i: (store.get(c, {}).get(writer._key("has", c, i)) or {}).get(
+            "vector"),
+    )
 
 
 def _run_payload(cls=_Writer) -> None:
@@ -219,15 +281,15 @@ def test_PayloadValue_is_exported_from_the_package_root():
 
 
 class _Merges(_Writer):
-    def _put(self, collection, key, id, text, domains, vector, payload):
+    def _put(self, collection, key, id, text, domains, vector, payload, embed_key=None):
         old = self.store.get(collection, {}).get(key, {}).get("payload", {})
-        super()._put(collection, key, id, text, domains, vector, payload)
+        super()._put(collection, key, id, text, domains, vector, payload, embed_key)
         self.store[collection][key]["payload"] = {**old, **self._normal(payload)}
 
 
 class _StoresNoPayload(_Writer):
-    def _put(self, collection, key, id, text, domains, vector, payload):
-        super()._put(collection, key, id, text, domains, vector, {})
+    def _put(self, collection, key, id, text, domains, vector, payload, embed_key=None):
+        super()._put(collection, key, id, text, domains, vector, {}, embed_key)
 
 
 class _AcceptsReserved(_Writer):
@@ -341,7 +403,7 @@ class _RelocateCreatesANewObject(_Writer):
     def relocate(self, initiator, *, collection, id, vector):
         key = _derive(collection, id, "other:") if not _canonical(id) else id
         self.store.setdefault(collection, {})[key] = {
-            "own": {}, "vector": list(vector), "payload": {},
+            "own": {"embed_key": None}, "vector": list(vector), "payload": {},
         }
         return MeshWriteResult.written()
 
@@ -381,3 +443,103 @@ def test_the_key_arm_refuses_a_fixture_whose_key_shaped_id_is_already_stored():
             key_shaped_id=KEY_SHAPED, natural_id=NATURAL, vector=[0.3] * DIM,
             stored_keys=lambda c: set(store.get(c, {})),
         )
+
+
+# ── embed reuse ──────────────────────────────────────────────────────────────────────────
+
+
+def test_the_conforming_fake_passes_the_embed_reuse_arm():
+    """The reference writer satisfies check_vectors_writer_embed_reuse_contract."""
+    _run_reuse()
+
+
+class _AlwaysEmbeds(_Writer):
+    def _reusable(self, existing, embed_key, op="write_with_payload"):
+        return None
+
+
+class _PlainWriteAlwaysEmbeds(_Writer):
+    def _reusable(self, existing, embed_key, op="write_with_payload"):
+        return None if op == "write" else super()._reusable(existing, embed_key, op)
+
+
+class _ReusesWhateverIsStored(_Writer):
+    def _reusable(self, existing, embed_key, op="write_with_payload"):
+        return None if existing is None else existing["vector"]
+
+
+class _KeysOnTextOnly(_Writer):
+    def _embed_key(self, text):
+        return hashlib.sha256(repr(text).encode()).hexdigest()
+
+
+class _RelocateKeepsEmbedKey(_Writer):
+    def _on_relocate(self, obj):
+        pass
+
+
+class _UnvectoredStoresEmbedKey(_Writer):
+    def _unvectored_embed_key(self, embed_key):
+        return embed_key
+
+    def _reusable(self, existing, embed_key, op="write_with_payload"):
+        if existing is not None and existing["own"].get("embed_key") == embed_key:
+            return existing["vector"] if existing["vector"] is not None else [0.0] * DIM
+        return None
+
+
+class _ReuseStillCallsEmbedder(_Writer):
+    def _embed(self, existing, text, op):
+        embed_key = self._embed_key(text)
+        reused = self._reusable(existing, embed_key, op)
+        fresh = self._embedder.embed(text)
+        return (reused if reused is not None else fresh), embed_key
+
+
+class _ReuseDropsVector(_Writer):
+    """Skips the embedder on a match, as it should, but stores no vector."""
+    def _embed(self, existing, text, op):
+        embed_key = self._embed_key(text)
+        if self._reusable(existing, embed_key, op) is not None:
+            return None, embed_key
+        return self._embedder.embed(text), embed_key
+
+
+@pytest.mark.parametrize(
+    "cls,pattern",
+    [
+        (_ReuseDropsVector, r"step 2.*reused the stored vector but did not keep it"),
+        (_AlwaysEmbeds, r"step 2.*embedded again though nothing that feeds the embedding changed"),
+        (_PlainWriteAlwaysEmbeds, r"step 3.*a plain write embedded again"),
+        (_ReusesWhateverIsStored, r"step 4.*reused a stored vector though the text changed"),
+        (_KeysOnTextOnly, r"step [56].*reused a vector made by another embedder"),
+        (_RelocateKeepsEmbedKey, r"step 7.*reused a relocated vector"),
+        (_UnvectoredStoresEmbedKey, r"step 8.*reused a vector that was never stored"),
+        (_ReuseStillCallsEmbedder, r"step 2.*embedded again"),
+    ],
+    ids=lambda v: v.__name__ if isinstance(v, type) else None,
+)
+def test_the_embed_reuse_arm_catches_each_defect(cls, pattern):
+    """Each defective writer is refused by check_vectors_writer_embed_reuse_contract."""
+    with pytest.raises(ConformanceFailure, match=pattern):
+        _run_reuse(cls)
+
+
+def test_the_embed_reuse_arm_refuses_a_fixture_whose_two_texts_are_the_same():
+    """text equal to changed_text is a fixture error, not a pass."""
+    with pytest.raises(ConformanceFailure, match="fixture error: text and changed_text"):
+        _run_reuse(changed_text="hello")
+
+
+def test_the_embed_reuse_arm_refuses_a_fixture_whose_id_already_exists():
+    """An id already in the store before the first write is a fixture error."""
+    with pytest.raises(ConformanceFailure, match="fixture error: .* already exists"):
+        _run_reuse(prestore=True)
+
+
+def test_a_payload_carrying_embed_key_is_refused_by_the_fake():
+    """embed_key is one of the writer's own properties, so a payload naming it is refused."""
+    _, writer, _ = _pair()
+    res = writer.write_with_payload(PERSON, collection=COLLECTION, id=NATURAL, text="t",
+                                    payload={"embed_key": "x"})
+    assert res.outcome == "refused" and "embed_key" in res.detail
