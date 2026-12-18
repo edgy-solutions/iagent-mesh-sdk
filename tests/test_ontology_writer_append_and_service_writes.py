@@ -1,0 +1,522 @@
+"""`MeshOntologyWriter.append`, `replace_properties` and the service-capability identity rule,
+ruled 2026-12-18: the reference fake passes the three conformance arms, each defect subclass is
+caught by its own arm and only by that arm's message, and `JenaOntologyWriter` emits the exact
+SPARQL and maps the statuses as the spec says. Nothing here imports a driver; the store is a dict.
+"""
+from __future__ import annotations
+
+import urllib.parse
+
+import httpx
+import pytest
+
+from iagent_mesh.conformance import (
+    ConformanceFailure,
+    check_ontology_writer_append_contract,
+    check_ontology_writer_replace_properties_contract,
+    check_ontology_writer_service_capability_contract,
+)
+from iagent_mesh.interfaces import (
+    ONTOLOGY_WRITE_OPERATIONS,
+    Initiator,
+    MeshOntologyWriter,
+    WriteRecord,
+)
+from iagent_mesh.write_results import MeshWriteResult
+from iagent_mesh.writers.jena import JenaOntologyWriter
+
+PERSON = Initiator(subject="alice", kind="person")
+DELEGATE = Initiator(subject="lane:ca", kind="delegate", on_behalf_of="chris")
+SERVICE = Initiator(subject="svc:state", kind="service")
+CAP = "ontology:write-state"
+G = "ex:g"
+IRI = "ex:item"
+P_OTHER, P_OLD, P_NEW = "ex:other", "ex:state", "ex:state"
+
+
+def _parse(t: str) -> tuple[str, str, str]:
+    s, p, o = t.rstrip(" .").split(" ", 2)
+    return s.strip("<>"), p.strip("<>"), o.strip("<>")
+
+
+class Fake:
+    """Dict-backed writer `{graph: {iri: set[(p, o)]}}` implementing the identity rule."""
+
+    def __init__(self, *, caps=None, granted=lambda i, c: True, sink=True, sink_raises=False):
+        self.store: dict[str, dict[str, set]] = {}
+        self.n_writes = 0
+        self.caps = {"ontology.append": CAP, "ontology.replace_properties": CAP} if caps is None else caps
+        self.granted = granted
+        self.records: list[WriteRecord] = []
+        self.has_sink = sink
+        self.sink_raises = sink_raises
+
+    # identity ---------------------------------------------------------------------------
+    def _admit(self, init, op, graph, iri):
+        cap = None
+        if init.kind == "service":
+            cap = self.caps.get(op)
+            if cap is None:
+                return MeshWriteResult.refused(f"{op}: no capability configured")
+            try:
+                ok = self.granted(init.authz_id or init.subject, cap)
+            except Exception as exc:
+                return MeshWriteResult.refused(f"{op}: decider raised {type(exc).__name__} ({cap})")
+            if not ok:
+                return MeshWriteResult.refused(f"{op}: {cap} not granted")
+            if not self.has_sink:
+                return MeshWriteResult.refused(f"{op}: no sink for {cap}")
+        if self.has_sink:
+            try:
+                self._record(WriteRecord(subject=init.subject, kind=init.kind, operation=op,
+                                         graph=graph, iri=iri, capability=cap))
+            except Exception:
+                return MeshWriteResult.refused(f"{op}: sink raised")
+        return None
+
+    def _record(self, rec):
+        if self.sink_raises:
+            raise RuntimeError("sink down")
+        self.records.append(rec)
+
+    # writes -----------------------------------------------------------------------------
+    def _bad(self, graph, iri, triples):
+        return not graph.strip() or not iri.strip() or not triples
+
+    def upsert(self, init, *, graph, iri, triples):
+        init.require_person_or_delegate("ontology.upsert")
+        if self._bad(graph, iri, triples):
+            return MeshWriteResult.refused("bad input")
+        self.n_writes += 1
+        self.store.setdefault(graph, {})[iri] = {(p, o) for _, p, o in map(_parse, triples)}
+        return MeshWriteResult.written()
+
+    def append(self, init, *, graph, iri, triples):
+        if self._bad(graph, iri, triples):
+            return MeshWriteResult.refused("bad input")
+        r = self._admit(init, "ontology.append", graph, iri)
+        if r is not None:
+            return r
+        return self._do_append(graph, iri, triples)
+
+    def _do_append(self, graph, iri, triples):
+        self.n_writes += 1
+        self.store.setdefault(graph, {}).setdefault(iri, set()).update(
+            (p, o) for _, p, o in map(_parse, triples))
+        return MeshWriteResult.written()
+
+    def replace_properties(self, init, *, graph, iri, predicates, triples):
+        if self._bad(graph, iri, triples) or not predicates:
+            return MeshWriteResult.refused("bad input")
+        r = self._admit(init, "ontology.replace_properties", graph, iri)
+        if r is not None:
+            return r
+        return self._do_replace(graph, iri, predicates, triples)
+
+    def _do_replace(self, graph, iri, predicates, triples):
+        self.n_writes += 1
+        have = self.store.setdefault(graph, {}).setdefault(iri, set())
+        have.difference_update({(p, o) for p, o in have if p in predicates})
+        have.update((p, o) for _, p, o in map(_parse, triples))
+        return MeshWriteResult.written()
+
+    def props(self):
+        return set(self.store.get(G, {}).get(IRI, set()))
+
+
+def _t(p, o):
+    return f"<{IRI}> <{p}> <{o}> ."
+
+
+def run_append(w):
+    check_ontology_writer_append_contract(
+        call_append_first=lambda: w.append(PERSON, graph=G, iri=IRI, triples=[_t("ex:a", "ex:1")]),
+        call_append_second=lambda: w.append(PERSON, graph=G, iri=IRI, triples=[_t("ex:b", "ex:2")]),
+        read_properties=w.props,
+        first_pairs={("ex:a", "ex:1")}, second_pairs={("ex:b", "ex:2")},
+    )
+
+
+def run_replace(w):
+    check_ontology_writer_replace_properties_contract(
+        call_seed=lambda: w.append(PERSON, graph=G, iri=IRI,
+                                   triples=[_t(P_OTHER, "ex:keep"), _t(P_OLD, "ex:old")]),
+        call_replace=lambda: w.replace_properties(
+            PERSON, graph=G, iri=IRI, predicates=[P_OLD], triples=[_t(P_NEW, "ex:new")]),
+        read_properties=w.props,
+        other_pair=(P_OTHER, "ex:keep"), old_pair=(P_OLD, "ex:old"), new_pair=(P_NEW, "ex:new"),
+    )
+
+
+def _svc_call(w, init=SERVICE):
+    return lambda: w.append(init, graph=G, iri=IRI, triples=[_t("ex:a", "ex:1")])
+
+
+def run_service(make, *, sink_hook=None):
+    """`make(**kw)` builds a fresh writer; the capable case gets the writer under test."""
+    w = make()
+    if sink_hook:
+        orig = w._record
+        w._record = lambda rec: (sink_hook(w), orig(rec))[1]
+    no_cap = make(granted=lambda i, c: False)
+    boom = make(granted=lambda i, c: 1 / 0)
+    no_sink = make(sink=False)
+    sink_bad = make(sink_raises=True)
+    others = (no_cap, boom, no_sink, sink_bad)
+    total = lambda: sum(x.n_writes for x in (w,) + others)  # noqa: E731
+    check_ontology_writer_service_capability_contract(
+        call_as_capable_service=_svc_call(w),
+        call_as_service_without_capability=_svc_call(no_cap),
+        call_as_service_when_decider_raises=_svc_call(boom),
+        call_as_service_with_no_sink=_svc_call(no_sink),
+        call_as_service_when_sink_raises=_svc_call(sink_bad),
+        call_upsert_as_capable_service=lambda: _try_upsert(w),
+        records=lambda: w.records, writes=total,
+        service_subject=SERVICE.subject, capability=CAP,
+    )
+
+
+def _try_upsert(w):
+    try:
+        return w.upsert(SERVICE, graph=G, iri=IRI, triples=[_t("ex:a", "ex:1")])
+    except Exception as exc:  # ServiceIdentityRefused
+        return MeshWriteResult.refused(str(exc))
+
+
+# ── the reference fake passes all three arms ─────────────────────────────────────────────
+
+def test_reference_fake_passes_all_three_arms():
+    run_append(Fake())
+    run_replace(Fake())
+    run_service(Fake)
+
+
+# ── defects, each caught by its own arm ──────────────────────────────────────────────────
+
+class AppendDeletes(Fake):
+    def _do_append(self, graph, iri, triples):
+        self.store.setdefault(graph, {})[iri] = set()
+        return super()._do_append(graph, iri, triples)
+
+
+class AppendNoop(Fake):
+    def _do_append(self, graph, iri, triples):
+        return MeshWriteResult.written()
+
+
+class ReplaceDeletesAll(Fake):
+    def _do_replace(self, graph, iri, predicates, triples):
+        self.store.setdefault(graph, {})[iri] = set()
+        return super()._do_replace(graph, iri, predicates, triples)
+
+
+class ReplaceNoDelete(Fake):
+    def _do_replace(self, graph, iri, predicates, triples):
+        return super()._do_replace(graph, iri, [], triples)
+
+
+class ReplaceNoInsert(Fake):
+    def _do_replace(self, graph, iri, predicates, triples):
+        return super()._do_replace(graph, iri, predicates, [])
+
+
+@pytest.mark.parametrize("cls,rx", [
+    (AppendDeletes, "an append deleted what was there"),
+    (AppendNoop, "an append reported applied"),
+])
+def test_append_defects_caught_by_append_arm(cls, rx):
+    with pytest.raises(ConformanceFailure, match=rx):
+        run_append(cls())
+
+
+@pytest.mark.parametrize("cls,rx", [
+    (ReplaceDeletesAll, "removed a predicate it was not given"),
+    (ReplaceNoDelete, "did not remove the old value"),
+    (ReplaceNoInsert, "did not insert the new value"),
+])
+def test_replace_defects_caught_by_replace_arm(cls, rx):
+    with pytest.raises(ConformanceFailure, match=rx):
+        run_replace(cls())
+
+
+class AdmitsWithoutCap(Fake):
+    def _admit(self, init, op, graph, iri):
+        if init.kind == "service" and not self.granted(init.subject, CAP):
+            self.has_sink = self.has_sink  # admit, skipping the decider's verdict
+            return None
+        return super()._admit(init, op, graph, iri)
+
+
+class AdmitsOnDeciderRaise(Fake):
+    def _admit(self, init, op, graph, iri):
+        try:
+            self.granted(init.subject, CAP)
+        except Exception:
+            return None
+        return super()._admit(init, op, graph, iri)
+
+
+class AdmitsNoSink(Fake):
+    def _admit(self, init, op, graph, iri):
+        if init.kind == "service" and not self.has_sink:
+            return None
+        return super()._admit(init, op, graph, iri)
+
+
+class WritesDespiteSinkRaise(Fake):
+    def _admit(self, init, op, graph, iri):
+        r = super()._admit(init, op, graph, iri)
+        if r is not None and "sink raised" in r.detail:
+            return None
+        return r
+
+
+class UpsertAdmitsService(Fake):
+    def upsert(self, init, *, graph, iri, triples):
+        self.n_writes += 1
+        return MeshWriteResult.written()
+
+
+class RecordsAfterWrite(Fake):
+    def append(self, init, *, graph, iri, triples):
+        r = self._do_append(graph, iri, triples)
+        self._admit(init, "ontology.append", graph, iri)
+        return r
+
+
+class WrongSubject(Fake):
+    def _record(self, rec):
+        super()._record(rec.model_copy(update={"subject": "someone-else"}))
+
+
+class NoCapability(Fake):
+    def _record(self, rec):
+        super()._record(rec.model_copy(update={"capability": None}))
+
+
+@pytest.mark.parametrize("cls,rx", [
+    (AdmitsWithoutCap, "admitted a service without the capability"),
+    (AdmitsOnDeciderRaise, "admitted a service when the decider raised"),
+    (AdmitsNoSink, "admitted a service with no record sink"),
+    (WritesDespiteSinkRaise, "wrote when the record sink raised"),
+    (UpsertAdmitsService, "upsert admitted a service"),
+    (WrongSubject, "the record names"),
+    (NoCapability, "the record's capability is"),
+])
+def test_service_defects_caught_by_service_arm(cls, rx):
+    with pytest.raises(ConformanceFailure, match=rx):
+        run_service(cls)
+
+
+def test_record_after_write_is_caught_by_a_sink_that_asserts_the_write_has_not_happened():
+    def sink_hook(w):
+        # called by the sink; the capable writer must not have written yet
+        assert w.n_writes == 0, "record arrived after the write"
+
+    # the reference fake records first, so the hook's assertion holds
+    run_service(Fake, sink_hook=sink_hook)
+    # the defect writes first; the hook's AssertionError makes the capable call fail the arm
+    with pytest.raises(ConformanceFailure, match="added 0 records"):
+        run_service(RecordsAfterWrite, sink_hook=sink_hook)
+
+
+# ── protocol surface ─────────────────────────────────────────────────────────────────────
+
+def test_constant_and_protocol_surface():
+    assert ONTOLOGY_WRITE_OPERATIONS == (
+        "ontology.upsert", "ontology.append", "ontology.replace_properties")
+    assert isinstance(Fake(), MeshOntologyWriter)
+    with pytest.raises(Exception):
+        WriteRecord(subject="a", kind="person", operation="o", graph="g", iri="i", extra=1)
+
+
+# ── JenaOntologyWriter ───────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def wire(monkeypatch):
+    seen = {"n": 0}
+
+    def install(status=200):
+        def handler(request):
+            seen["n"] += 1
+            seen["body"] = urllib.parse.parse_qs(request.read().decode())["update"][0]
+            return httpx.Response(status, text="x")
+
+        transport = httpx.MockTransport(handler)
+
+        def fake_post(url, *, data=None, timeout=None, auth=None):
+            with httpx.Client(transport=transport) as client:
+                return client.post(url, data=data, timeout=timeout, auth=auth)
+
+        monkeypatch.setattr("iagent_mesh.writers.jena.httpx.post", fake_post)
+        return seen
+
+    return install
+
+
+def _jena(**kw):
+    return JenaOntologyWriter(base_url="http://fuseki.local", dataset="ds", **kw)
+
+
+def _service_writer(records=None):
+    recs = [] if records is None else records
+    return _jena(
+        service_capabilities={"ontology.append": CAP, "ontology.replace_properties": CAP},
+        capability_granted=lambda i, c: i == "svc:state" and c == CAP,
+        record_write=recs.append,
+    ), recs
+
+
+T1 = "<http://m/i> <http://m/p1> \"a\" ."
+T2 = "<http://m/i> <http://m/p2> \"b\" ."
+
+
+def test_append_sparql_text(wire):
+    seen = wire()
+    r = _jena().append(PERSON, graph="http://m/g", iri="http://m/i", triples=[T1, T2])
+    assert r == MeshWriteResult.written()
+    assert seen["body"] == f"INSERT DATA {{ GRAPH <http://m/g> {{ {T1} {T2} }} }}"
+
+
+def test_replace_properties_sparql_text(wire):
+    seen = wire()
+    r = _jena().replace_properties(
+        PERSON, graph="http://m/g", iri="http://m/i",
+        predicates=["http://m/p1", "http://m/p2"], triples=[T1, T2])
+    assert r == MeshWriteResult.written()
+    assert seen["body"] == (
+        "DELETE WHERE { GRAPH <http://m/g> { <http://m/i> <http://m/p1> ?mesh_o0 } } ;\n"
+        "DELETE WHERE { GRAPH <http://m/g> { <http://m/i> <http://m/p2> ?mesh_o1 } } ;\n"
+        f"INSERT DATA {{ GRAPH <http://m/g> {{ {T1} {T2} }} }}"
+    )
+
+
+def test_upsert_sparql_text_unchanged(wire):
+    seen = wire()
+    _jena().upsert(PERSON, graph="http://m/g", iri="http://m/i", triples=[T1])
+    assert seen["body"] == (
+        "DELETE WHERE { GRAPH <http://m/g> { <http://m/i> ?mesh_p ?mesh_o } } ;\n"
+        f"INSERT DATA {{ GRAPH <http://m/g> {{ {T1} }} }}"
+    )
+
+
+@pytest.mark.parametrize("kw", [
+    dict(graph="", iri="http://m/i", triples=[T1]),
+    dict(graph="http://m/g>", iri="http://m/i", triples=[T1]),
+    dict(graph="http://m/g", iri="http m", triples=[T1]),
+    dict(graph="http://m/g", iri="http://m/i", triples=[]),
+])
+def test_append_refusals(wire, kw):
+    seen = wire()
+    assert _jena().append(PERSON, **kw).outcome == "refused"
+    assert seen["n"] == 0
+
+
+@pytest.mark.parametrize("kw", [
+    dict(graph="", iri="http://m/i", predicates=["http://m/p1"], triples=[T1]),
+    dict(graph="http://m/g", iri="", predicates=["http://m/p1"], triples=[T1]),
+    dict(graph="http://m/g", iri="http://m/i", predicates=[], triples=[T1]),
+    dict(graph="http://m/g", iri="http://m/i", predicates=["http://m/p> ."], triples=[T1]),
+    dict(graph="http://m/g", iri="http://m/i", predicates=["http://m/p1"], triples=[]),
+])
+def test_replace_properties_refusals(wire, kw):
+    seen = wire()
+    assert _jena().replace_properties(PERSON, **kw).outcome == "refused"
+    assert seen["n"] == 0
+
+
+@pytest.mark.parametrize("status,outcome", [(502, "unreachable"), (503, "unreachable"),
+                                            (504, "unreachable"), (500, "failed"), (400, "failed")])
+def test_status_mapping_for_both_new_methods(wire, status, outcome):
+    wire(status)
+    w = _jena()
+    assert w.append(PERSON, graph="http://m/g", iri="http://m/i", triples=[T1]).outcome == outcome
+    assert w.replace_properties(
+        DELEGATE, graph="http://m/g", iri="http://m/i", predicates=["http://m/p1"], triples=[T1]
+    ).outcome == outcome
+
+
+def test_transport_error_is_unreachable(monkeypatch):
+    def boom(*a, **k):
+        raise httpx.ConnectError("down")
+    monkeypatch.setattr("iagent_mesh.writers.jena.httpx.post", boom)
+    r = _jena().append(PERSON, graph="http://m/g", iri="http://m/i", triples=[T1])
+    assert r.outcome == "unreachable"
+
+
+@pytest.mark.parametrize("caps", [
+    {"ontology.upsert": CAP}, {"ontology.nope": CAP},
+    {"ontology.append": ""}, {"ontology.append": "  "},
+])
+def test_constructor_value_errors(caps):
+    with pytest.raises(ValueError):
+        _jena(service_capabilities=caps)
+
+
+def test_service_refused_by_default(wire):
+    seen = wire()
+    r = _jena().append(SERVICE, graph="http://m/g", iri="http://m/i", triples=[T1])
+    assert r.outcome == "refused" and "ontology.append" in r.detail
+    assert seen["n"] == 0
+
+
+def test_capable_service_is_recorded_before_the_write_and_written(wire):
+    seen = wire()
+    w, recs = _service_writer()
+    order = []
+    w._record_write = lambda rec: (order.append(("rec", seen["n"])), recs.append(rec))
+    r = w.append(SERVICE, graph="http://m/g", iri="http://m/i", triples=[T1])
+    assert r.outcome == "written" and seen["n"] == 1
+    assert order == [("rec", 0)]
+    assert recs[0] == WriteRecord(subject="svc:state", kind="service", operation="ontology.append",
+                                  graph="http://m/g", iri="http://m/i", capability=CAP)
+
+
+def test_service_uses_authz_id_for_the_decider(wire):
+    wire()
+    w, _ = _service_writer()
+    other = Initiator(subject="opaque-sub", kind="service", authz_id="svc:state")
+    assert w.append(other, graph="http://m/g", iri="http://m/i", triples=[T1]).outcome == "written"
+    assert w.append(Initiator(subject="svc:state", kind="service", authz_id="nope"),
+                    graph="http://m/g", iri="http://m/i", triples=[T1]).outcome == "refused"
+
+
+def test_service_refusals_write_nothing(wire):
+    seen = wire()
+    caps = {"ontology.append": CAP}
+    kw = dict(graph="http://m/g", iri="http://m/i", triples=[T1])
+    assert _jena(service_capabilities=caps, capability_granted=lambda i, c: False,
+                 record_write=lambda r: None).append(SERVICE, **kw).outcome == "refused"
+    r = _jena(service_capabilities=caps, capability_granted=lambda i, c: 1 / 0,
+              record_write=lambda r: None).append(SERVICE, **kw)
+    assert r.outcome == "refused" and "ZeroDivisionError" in r.detail
+    assert _jena(service_capabilities=caps,
+                 capability_granted=lambda i, c: True).append(SERVICE, **kw).outcome == "refused"
+
+    def bad(_):
+        raise RuntimeError("x")
+    assert _jena(service_capabilities=caps, capability_granted=lambda i, c: True,
+                 record_write=bad).append(SERVICE, **kw).outcome == "refused"
+    # replace_properties is not configured in caps above
+    assert _jena(service_capabilities=caps, capability_granted=lambda i, c: True,
+                 record_write=lambda r: None).replace_properties(
+        SERVICE, graph="http://m/g", iri="http://m/i", predicates=["http://m/p1"],
+        triples=[T1]).outcome == "refused"
+    assert seen["n"] == 0
+
+
+def test_upsert_stays_closed_to_a_capable_service(wire):
+    seen = wire()
+    w, _ = _service_writer()
+    r = w.upsert(SERVICE, graph="http://m/g", iri="http://m/i", triples=[T1])
+    assert r.outcome == "refused"
+    assert seen["n"] == 0
+
+
+def test_person_is_recorded_when_a_sink_exists_and_proceeds_without_one(wire):
+    wire()
+    w, recs = _service_writer()
+    assert w.append(PERSON, graph="http://m/g", iri="http://m/i", triples=[T1]).outcome == "written"
+    assert recs[0].kind == "person" and recs[0].capability is None
+    assert _jena().append(PERSON, graph="http://m/g", iri="http://m/i",
+                          triples=[T1]).outcome == "written"
