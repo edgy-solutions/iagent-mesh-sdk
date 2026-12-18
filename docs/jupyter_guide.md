@@ -64,19 +64,27 @@ registered — the example itself returned 404.)*
 
 The broker decides which rows and columns you get from **one opaque subject**. Resolution order:
 
-1. `X-Originator-Email` if the client was given `originator_email=` — used **verbatim**.
+1. `X-Originator-Email`, if the client names a person (`originator_email=`). Used **verbatim**.
 2. otherwise the claim named by `USER_ENTITLEMENT_CLAIM` (default `email`) on your token.
 
-Despite the name, the value is **never parsed as an email**. At work-deploy, where the
-entitlement key is an employee id, pass the employee id — every hop carries it opaque:
+In your own notebook, leave `originator_email` out. Your token already says who you are. Despite the
+name, the subject is **never parsed as an email**: where the entitlement key is an employee id, the
+token's claim carries the employee id, and every hop passes it on unchanged.
 
-```python
-client = CortexDataClient(originator_email="E123456")   # employee id — carried verbatim
-```
+**Naming someone does not make you them.** A gateway that enforces verified identity refuses a name
+that differs from the token's claim. One that only observes (`GATEWAY_IDENTITY_POSTURE`'s default)
+does not refuse it, and that is not permission. If your token lacks the configured claim, have the
+token fixed; do not type the name in.
 
-Zero-config works only when your token itself carries the configured claim. A **service/M2M**
-token has no user subject, so a bare `CortexDataClient()` on an agent pod authorizes as the
-*service* — see §3 for how a tool gets its caller.
+**The rule for whose token is sent (architect, 2026-12-13):**
+
+- Anything acting for a signed-in person sends **that person's own token**.
+- A service acting as itself, with no person, uses **its own identity** and gets only what that
+  service is entitled to.
+- A service that sends its own token and only *names* a person is **refused**.
+
+A **service/M2M** token has no person in it, so a bare `CortexDataClient()` on an agent pod does not
+read as whoever asked. See §3 for how a tool gets its caller.
 
 ## 3. The Anatomy of a Domain Node (A Conceptual Look)
 
@@ -131,10 +139,11 @@ def detect_anomalies(data: AnomalyInput) -> AnomalyOutput:
 
 ### Reading data *as the user who asked* (required for any per-user read)
 
-A tool invoked through the mesh is called by the **supervisor**, not by a person. If your handler
-builds a data client with no subject, the read authorizes as your tool's **service identity** —
-so every user of your tool sees the service's data. It returns rows and raises nothing, which is
-what makes it dangerous.
+A tool invoked through the mesh is called by the **supervisor**, which passes on the token of the
+person who asked, when there is one. If your handler builds a data client without that token, the
+client uses your tool's own **service** credentials. Either every user of your tool then sees the
+service's data, or the service merely claims to speak for a person. Both can return rows and raise
+nothing, which is what makes them dangerous.
 
 Ask for the caller by annotating a parameter `CallerIdentity`:
 
@@ -144,9 +153,13 @@ from dag_tools.cortex_data.client import CortexDataClient
 
 @app.execute()
 def detect_anomalies(data: AnomalyInput, caller: CallerIdentity) -> AnomalyOutput:
-    # require_authz_id() REFUSES an unresolved caller instead of silently
-    # falling back to the service identity.
-    client = CortexDataClient(originator_email=caller.require_authz_id())
+    # Both calls REFUSE (PermissionError) instead of falling back to the service
+    # identity. The first is the person's own verified token; the second names
+    # the same person.
+    client = CortexDataClient(
+        jwt_token=caller.require_bearer_for_relay(),
+        originator_email=caller.require_authz_id(),
+    )
     lf = client.get_dataframe(data.dataset_name)
     df = lf.collect()          # runs on a worker thread; safe to block
     ...
@@ -156,26 +169,31 @@ def detect_anomalies(data: AnomalyInput, caller: CallerIdentity) -> AnomalyOutpu
 the sandbox, an employee id at work. Prefer `require_authz_id()` at a **read**; use the plain
 `.authz_id` (which may be `None`) only for logging.
 
+**Your tool must be able to verify tokens.** `require_bearer_for_relay()` hands out only a token the
+SDK verified, so the tool needs `MESH_JWT_JWKS_URL` (or `MESH_JWT_PUBLIC_KEY`),
+`MESH_JWT_ACCEPTED_ISSUERS` and `MESH_JWT_ACCEPTED_AUDIENCES`. Without them every call is refused.
+It does not exist in 0.9.31 or earlier.
+
+**When the supervisor has no person's token,** for example on a workflow step that no person started,
+it calls with a service's token. The caller is then that service (`authz_id` starts with `svc:`), and
+the sample above reads with **that service's** entitlements. A gateway running `enforce` refuses
+every service token today, even one that names nobody, so this works only under `observe` until
+dag-tools connects its delegate list. If your tool only makes sense for a
+person, refuse such a caller. Never fill the gap with a name from the request payload
+(`user_email`, for example): that is the refused case above.
+
 ### Why not `CortexDataClient(caller=caller)`?
 
-Because it would be **simpler and it is not yet ours to do.** Recent dag-tools accepts a
-`caller=` parameter that is genuinely better than the string bridge above: passing the object
-moves the refusal into dag-tools, which raises `CallerUnresolved` on an unresolved caller. The
-string form is safe only while the author remembers `require_`, because the obvious-looking
-`originator_email=caller.authz_id` passes `None`, and `None` does not raise — it falls through
-dag-tools' identity rungs and reads as the **service**. Moving the refusal out of the naming
-convention is worth doing.
+Because `caller=` **alone does not send the person's token.** It resolves the person's name, and the
+client still calls with whatever credentials the process has. That is the refused case: a service
+naming a person. The token has to be passed whichever way the name is.
 
-**What stops it is the direction of the dependency, not indecision.** This SDK does not depend
-on dag-tools — the bridge is documentation, not an import — so it has **no way to state a
-dag-tools version floor**. If this guide told you to write `caller=`, every handler author on an
-older dag-tools would get a `TypeError` from a change made for their safety: a guard that gets
-uninstalled.
-
-**So the migration is pulled, not pushed.** dag-tools declares its SDK floor; the consumer pins
-the provider; and the bridge simplifies when that pin moves. It is waiting on the consumer's
-pin — the only place the precondition can actually be expressed — rather than on anyone
-deciding. Until then the string form above is correct, not legacy.
+`caller=` is the better way to pass the *name*: an unresolved caller raises `CallerUnresolved` in
+dag-tools, where the obvious-looking `originator_email=caller.authz_id` passes `None` and does not
+raise. This guide does not use it yet because the SDK does not depend on dag-tools, so it **cannot
+state a dag-tools version floor**, and a handler author on an older dag-tools would get a
+`TypeError`. When the consumer's pin moves, the sample becomes
+`jwt_token=caller.require_bearer_for_relay(), caller=caller`.
 
 Pinned by `tests/test_cortex_data_client_contract.py`, which reds if dag-tools ever **removes**
 `caller=` (that would invalidate the migration) and which caught its arrival in the first place.
@@ -187,7 +205,11 @@ identity without threading a parameter through:
 from iagent_mesh import current_caller
 
 def _load(urn):                       # called from your handler, no parameter passed
-    return CortexDataClient(originator_email=current_caller().require_authz_id()).get_dataframe(urn)
+    caller = current_caller()
+    return CortexDataClient(
+        jwt_token=caller.require_bearer_for_relay(),
+        originator_email=caller.require_authz_id(),
+    ).get_dataframe(urn)
 ```
 
 **Declare it either way.** A handler that reads no per-user data needs no `caller` parameter —
@@ -262,6 +284,13 @@ When scaffolding, you will be asked to select a template. Choose the one that fi
 
 ### Step 3: Publish to the Mesh
 Once you have filled in your business logic in the generated `app.py`, push the repository to Git (or ask the MCP server to `publish` it). Our GitOps pipeline will build, deploy, and dynamically register your Domain Node to the global Mesh!
+
+### Not building a mesh node? See the dashboard/API guide
+If what you're moving your notebook logic *into* is a dashboard panel or a REST route rather
+than a scaffolded Domain Node — for example, a team's own analysis surface reached directly over
+HTTP instead of through Engine O — the five templates above don't apply, but the same
+`CallerIdentity` / per-caller discipline does. See
+[`dashboard_and_api_guide.md`](dashboard_and_api_guide.md) (draft).
 
 ---
 

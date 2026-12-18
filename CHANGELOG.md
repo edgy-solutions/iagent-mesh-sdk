@@ -6,6 +6,40 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased — no version assigned
+
+### Added
+- `CallerIdentity` (`iagent_mesh/transport_auth.py`) gains `require_bearer_for_relay()` — the
+  durable, provider-generic form of a relay mechanism first built Engine-O-specific. A node that
+  cannot answer its own request in-process may now relay "the caller's own verified bearer,
+  captured from the request it received" to another registered provider endpoint, under the
+  proposal's four conditions: relayed only for that one request, never logged, never stored, and
+  refused as an expired session (not served as an anonymous answer) if the token has expired
+  since verification.
+  - New private `_relay_bearer` slot on `CallerIdentity`, populated ONLY on `verify_bearer()`'s
+    fully-verified branch — never on an OBSERVE-admitted unverified caller.
+  - New `_bearer_is_expired()` helper (`transport_auth.py`) decodes the already-signature-
+    verified token without re-verifying it, to re-check `exp` at relay time rather than only at
+    mint time.
+  - Does NOT build: a registered-provider-endpoints registry (none exists in this SDK yet — the
+    predicate graph registers what a tool *offers*, not what it may *call*), the outbound relay
+    call itself (stays the calling tool's own code), or a declared relay posture convention (open
+    question, not decided here).
+- `docs/dashboard_and_api_guide.md` (draft) — the dashboard/API-layer authorization pattern,
+  converted from proposal to guide per the architect's 2026-11-21 instruction. Section 3 states
+  the architect's 2026-12-12 ruling: a dashboard signs people in through the mesh's own realm,
+  keeps the access token on its server side and sends it with each request, under five conditions.
+  It records the accepted exposure and what has not been run against a real dashboard. Cross-linked from
+  `docs/jupyter_guide.md` §4.
+
+### Changed
+- Every sample that builds a `CortexDataClient` for a person now sends that person's own token
+  (`jwt_token=caller.require_bearer_for_relay()`) beside the name: both guides, two docstrings and
+  two templates. Ruled 2026-12-13: anything acting for a signed-in person sends that person's
+  token, and a service that only names the person is refused. Existing handlers that pass the name
+  alone still run, and need the same change. `tests/test_samples_send_the_persons_token.py` keeps
+  the samples to it.
+
 ## 0.9.32 — released 2026-12-16
 
 Text and tests only. No signature, type or runtime behaviour changes.
@@ -22,7 +56,7 @@ Text and tests only. No signature, type or runtime behaviour changes.
 - `tests/test_documented_outcomes.py`: a test that both tables put 502, 503 and 504 under
   `unreachable` and not under `failed`.
 
-## 0.9.31 — released 2026-12-13
+## 0.9.31 — released 2026-12-14 (tagged `v0.9.31`, merged to `master` at `0d55c58`)
 
 Text and tests only. No signature, type or runtime behaviour changes.
 
