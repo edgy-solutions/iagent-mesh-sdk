@@ -608,6 +608,21 @@ class _BreakerWritesNoVectorAsWritten(_Writer):
         return res
 
 
+class _BreakerRefuses(_Writer):
+    """After an embed fails, refuses every write without calling the embedder, even a reuse."""
+    _open = False
+
+    def _write(self, op, initiator, collection, id, text, payload, domains, vector_required):
+        if self._open:
+            initiator.require_person_or_delegate(f"vectors.{op}")
+            return MeshWriteResult.refused("embedder marked down after a failed embed")
+        res = super()._write(op, initiator, collection, id, text, payload, domains,
+                             vector_required)
+        if (res.detail or "").startswith("embed failed"):
+            self._open = True
+        return res
+
+
 @pytest.mark.parametrize(
     "cls,pattern",
     [
@@ -623,6 +638,7 @@ class _BreakerWritesNoVectorAsWritten(_Writer):
         (_ProbesEmbedderAfterAFailure,
          r"step 9, a reuse with the embedder down: a write that needed no embedding called the "
          r"embedder"),
+        (_BreakerRefuses, r"step 9, a reuse with the embedder down: outcome='refused'"),
         (_BreakerWritesNoVectorAsWritten,
          r"step 9, a reuse with the embedder down: the write reused the stored vector but did "
          r"not keep it \(the store now holds no vector\)"),
