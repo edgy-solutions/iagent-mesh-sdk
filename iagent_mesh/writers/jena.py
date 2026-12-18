@@ -48,6 +48,7 @@ behaviour for every caller that doesn't need this.
 
 from __future__ import annotations
 
+import re
 from typing import Callable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
@@ -56,7 +57,7 @@ import httpx
 from ..interfaces import Initiator, ServiceIdentityRefused, WriteRecord
 from ..write_results import MeshWriteResult
 
-__all__ = ["JenaOntologyWriter"]
+__all__ = ["JenaOntologyWriter", "check_triple_shape"]
 
 _SERVICE_OPENABLE = ("ontology.append", "ontology.replace_properties")
 _ILLEGAL_IRI_CHARS = ("<", ">", " ", "\t", "\n", "\r")
@@ -73,6 +74,36 @@ def _reject_unsafe_iri_ref(label: str, value: str) -> str | None:
                 f"reference — refusing rather than interpolating it, since an IRI carrying '<', "
                 f"'>' or whitespace could close the reference early and inject additional SPARQL"
             )
+    return None
+
+
+_IRI = r'<[^<>"{}|^`\\\s]*>'
+_LIT = r'"(?:[^"\\\r\n]|\\.)*"'
+_LANG = r'@[A-Za-z]+(?:-[A-Za-z0-9]+)*'
+_STATEMENT = re.compile(
+    rf'\s*(?P<s>{_IRI})\s*(?P<p>{_IRI}|a)\s*(?P<o>{_IRI}|{_LIT}(?:\^\^{_IRI}|{_LANG})?)\s*\.\s*'
+)
+_RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+
+
+def check_triple_shape(
+    iri: str, triples: Sequence[str], predicates: Optional[Sequence[str]] = None
+) -> str | None:
+    """``None`` if every triple is ONE statement with subject ``<iri>``; otherwise the refusal
+    detail, naming the 0-based index. With ``predicates``, each predicate must be one of them
+    (``a`` only when ``rdf:type`` is named). Used by ``append`` and ``replace_properties``, so a
+    triple string cannot close the GRAPH scope and smuggle in another update clause."""
+    for n, t in enumerate(triples):
+        m = _STATEMENT.fullmatch(t)
+        if m is None:
+            return f"triples[{n}] is not one statement of the form <s> <p> <o> ."
+        if m["s"] != f"<{iri}>":
+            return f"triples[{n}] has the wrong subject {m['s']}, not <{iri}>"
+        if predicates is not None:
+            p = m["p"]
+            named = _RDF_TYPE if p == "a" else p[1:-1]
+            if named not in predicates:
+                return f"triples[{n}] predicate {p} is not named in predicates"
     return None
 
 
@@ -171,6 +202,9 @@ class JenaOntologyWriter:
         problem = self._check_input(op, graph, iri)
         if problem is None and not triples:
             problem = f"{op}: no triples supplied — nothing to insert"
+        if problem is None:
+            shape = check_triple_shape(iri, triples)
+            problem = f"{op}: {shape}" if shape else None
         if problem is not None:
             return MeshWriteResult.refused(problem)
         refused = self._admit(initiator, op, graph, iri)
@@ -195,6 +229,9 @@ class JenaOntologyWriter:
                     break
         if problem is None and not triples:
             problem = f"{op}: no triples supplied — a replace with nothing to insert is a delete"
+        if problem is None:
+            shape = check_triple_shape(iri, triples, predicates)
+            problem = f"{op}: {shape}" if shape else None
         if problem is not None:
             return MeshWriteResult.refused(problem)
         refused = self._admit(initiator, op, graph, iri)
@@ -246,7 +283,7 @@ class JenaOntologyWriter:
                     f"{op} refused for service {initiator.subject!r}: the decider raised "
                     f"{type(exc).__name__} checking capability {capability!r}"
                 )
-            if not granted:
+            if granted is not True:
                 return MeshWriteResult.refused(
                     f"{op} refused for service {initiator.subject!r}: capability "
                     f"{capability!r} is not granted"
@@ -261,6 +298,7 @@ class JenaOntologyWriter:
                 self._record_write(WriteRecord(
                     subject=initiator.subject, kind=initiator.kind, operation=op,
                     graph=graph, iri=iri, capability=capability,
+                    on_behalf_of=initiator.on_behalf_of,
                 ))
             except Exception as exc:
                 return MeshWriteResult.refused(

@@ -23,7 +23,7 @@ from iagent_mesh.interfaces import (
     WriteRecord,
 )
 from iagent_mesh.write_results import MeshWriteResult
-from iagent_mesh.writers.jena import JenaOntologyWriter
+from iagent_mesh.writers.jena import JenaOntologyWriter, check_triple_shape
 
 PERSON = Initiator(subject="alice", kind="person")
 DELEGATE = Initiator(subject="lane:ca", kind="delegate", on_behalf_of="chris")
@@ -62,14 +62,15 @@ class Fake:
                 ok = self.granted(init.authz_id or init.subject, cap)
             except Exception as exc:
                 return MeshWriteResult.refused(f"{op}: decider raised {type(exc).__name__} ({cap})")
-            if not ok:
+            if ok is not True:
                 return MeshWriteResult.refused(f"{op}: {cap} not granted")
             if not self.has_sink:
                 return MeshWriteResult.refused(f"{op}: no sink for {cap}")
         if self.has_sink:
             try:
                 self._record(WriteRecord(subject=init.subject, kind=init.kind, operation=op,
-                                         graph=graph, iri=iri, capability=cap))
+                                         graph=graph, iri=iri, capability=cap,
+                                         on_behalf_of=init.on_behalf_of))
             except Exception:
                 return MeshWriteResult.refused(f"{op}: sink raised")
         return None
@@ -94,6 +95,9 @@ class Fake:
     def append(self, init, *, graph, iri, triples):
         if self._bad(graph, iri, triples):
             return MeshWriteResult.refused("bad input")
+        shape = check_triple_shape(iri, triples)
+        if shape:
+            return MeshWriteResult.refused(shape)
         r = self._admit(init, "ontology.append", graph, iri)
         if r is not None:
             return r
@@ -108,6 +112,9 @@ class Fake:
     def replace_properties(self, init, *, graph, iri, predicates, triples):
         if self._bad(graph, iri, triples) or not predicates:
             return MeshWriteResult.refused("bad input")
+        shape = check_triple_shape(iri, triples, predicates)
+        if shape:
+            return MeshWriteResult.refused(shape)
         r = self._admit(init, "ontology.replace_properties", graph, iri)
         if r is not None:
             return r
@@ -132,6 +139,8 @@ def run_append(w):
     check_ontology_writer_append_contract(
         call_append_first=lambda: w.append(PERSON, graph=G, iri=IRI, triples=[_t("ex:a", "ex:1")]),
         call_append_second=lambda: w.append(PERSON, graph=G, iri=IRI, triples=[_t("ex:b", "ex:2")]),
+        call_append_escaping_triple=lambda: w.append(
+            PERSON, graph=G, iri=IRI, triples=["} } ; CLEAR ALL ; INSERT DATA { GRAPH <g> {"]),
         read_properties=w.props,
         first_pairs={("ex:a", "ex:1")}, second_pairs={("ex:b", "ex:2")},
     )
@@ -143,6 +152,8 @@ def run_replace(w):
                                    triples=[_t(P_OTHER, "ex:keep"), _t(P_OLD, "ex:old")]),
         call_replace=lambda: w.replace_properties(
             PERSON, graph=G, iri=IRI, predicates=[P_OLD], triples=[_t(P_NEW, "ex:new")]),
+        call_replace_with_unnamed_predicate=lambda: w.replace_properties(
+            PERSON, graph=G, iri=IRI, predicates=[P_OLD], triples=[_t("ex:unnamed", "ex:x")]),
         read_properties=w.props,
         other_pair=(P_OTHER, "ex:keep"), old_pair=(P_OLD, "ex:old"), new_pair=(P_NEW, "ex:new"),
     )
@@ -160,14 +171,16 @@ def run_service(make, *, sink_hook=None):
         w._record = lambda rec: (sink_hook(w), orig(rec))[1]
     no_cap = make(granted=lambda i, c: False)
     boom = make(granted=lambda i, c: 1 / 0)
+    truthy = make(granted=lambda i, c: "yes")
     no_sink = make(sink=False)
     sink_bad = make(sink_raises=True)
-    others = (no_cap, boom, no_sink, sink_bad)
+    others = (no_cap, boom, truthy, no_sink, sink_bad)
     total = lambda: sum(x.n_writes for x in (w,) + others)  # noqa: E731
     check_ontology_writer_service_capability_contract(
         call_as_capable_service=_svc_call(w),
         call_as_service_without_capability=_svc_call(no_cap),
         call_as_service_when_decider_raises=_svc_call(boom),
+        call_as_service_when_decider_returns_non_bool=_svc_call(truthy),
         call_as_service_with_no_sink=_svc_call(no_sink),
         call_as_service_when_sink_raises=_svc_call(sink_bad),
         call_upsert_as_capable_service=lambda: _try_upsert(w),
@@ -204,6 +217,18 @@ class AppendNoop(Fake):
         return MeshWriteResult.written()
 
 
+class AppendNoShapeCheck(Fake):
+    def append(self, init, *, graph, iri, triples):
+        r = self._admit(init, "ontology.append", graph, iri)
+        return r if r is not None else self._do_append(graph, iri, triples)
+
+
+class ReplaceNoPredicateCheck(Fake):
+    def replace_properties(self, init, *, graph, iri, predicates, triples):
+        r = self._admit(init, "ontology.replace_properties", graph, iri)
+        return r if r is not None else self._do_replace(graph, iri, predicates, triples)
+
+
 class ReplaceDeletesAll(Fake):
     def _do_replace(self, graph, iri, predicates, triples):
         self.store.setdefault(graph, {})[iri] = set()
@@ -223,6 +248,7 @@ class ReplaceNoInsert(Fake):
 @pytest.mark.parametrize("cls,rx", [
     (AppendDeletes, "an append deleted what was there"),
     (AppendNoop, "an append reported applied"),
+    (AppendNoShapeCheck, "an append accepted a triple that is not one statement"),
 ])
 def test_append_defects_caught_by_append_arm(cls, rx):
     with pytest.raises(ConformanceFailure, match=rx):
@@ -233,6 +259,7 @@ def test_append_defects_caught_by_append_arm(cls, rx):
     (ReplaceDeletesAll, "removed a predicate it was not given"),
     (ReplaceNoDelete, "did not remove the old value"),
     (ReplaceNoInsert, "did not insert the new value"),
+    (ReplaceNoPredicateCheck, "accepted a triple whose predicate is not named"),
 ])
 def test_replace_defects_caught_by_replace_arm(cls, rx):
     with pytest.raises(ConformanceFailure, match=rx):
@@ -253,6 +280,18 @@ class AdmitsOnDeciderRaise(Fake):
             self.granted(init.subject, CAP)
         except Exception:
             return None
+        return super()._admit(init, op, graph, iri)
+
+
+class AdmitsOnTruthyDecider(Fake):
+    def _admit(self, init, op, graph, iri):
+        if init.kind == "service":
+            try:
+                ok = self.granted(init.subject, CAP)
+            except Exception:
+                ok = False
+            if ok and ok is not True and self.has_sink:  # truthiness instead of `is True`
+                return None
         return super()._admit(init, op, graph, iri)
 
 
@@ -297,6 +336,7 @@ class NoCapability(Fake):
 @pytest.mark.parametrize("cls,rx", [
     (AdmitsWithoutCap, "admitted a service without the capability"),
     (AdmitsOnDeciderRaise, "admitted a service when the decider raised"),
+    (AdmitsOnTruthyDecider, "admitted a service when the decider returned a non-bool"),
     (AdmitsNoSink, "admitted a service with no record sink"),
     (WritesDespiteSinkRaise, "wrote when the record sink raised"),
     (UpsertAdmitsService, "upsert admitted a service"),
@@ -520,3 +560,78 @@ def test_person_is_recorded_when_a_sink_exists_and_proceeds_without_one(wire):
     assert recs[0].kind == "person" and recs[0].capability is None
     assert _jena().append(PERSON, graph="http://m/g", iri="http://m/i",
                           triples=[T1]).outcome == "written"
+
+
+# ── fail closed on a non-bool decider, on_behalf_of, and the triple shape rule ───────────
+
+def test_jena_refuses_when_the_decider_returns_a_non_bool(wire):
+    seen = wire()
+    for verdict in ("yes", 1, object()):
+        w = _jena(service_capabilities={"ontology.append": CAP},
+                  capability_granted=lambda i, c, v=verdict: v, record_write=lambda r: None)
+        assert w.append(SERVICE, graph="http://m/g", iri="http://m/i",
+                        triples=[T1]).outcome == "refused"
+    assert seen["n"] == 0
+
+
+def test_record_carries_on_behalf_of_for_a_delegate_only(wire):
+    wire()
+    w, recs = _service_writer()
+    kw = dict(graph="http://m/g", iri="http://m/i", triples=[T1])
+    w.append(DELEGATE, **kw)
+    w.append(PERSON, **kw)
+    w.append(SERVICE, **kw)
+    assert [r.on_behalf_of for r in recs] == ["chris", None, None]
+
+
+I = "http://m/i"
+
+
+@pytest.mark.parametrize("t", [
+    f"<{I}> a <http://x/C> .",
+    f"<{I}> <http://x/p> \"v\" .",
+    f"<{I}> <http://x/p> \"a \\\"quoted\\\" }} ; value\" .",
+    f"<{I}> <http://x/p> \"5\"^^<http://www.w3.org/2001/XMLSchema#integer> .",
+    f"<{I}> <http://x/p> \"x\"@en .",
+])
+def test_good_triple_shapes_pass(t):
+    assert check_triple_shape(I, [t]) is None
+
+
+@pytest.mark.parametrize("t,why", [
+    ("} } ; CLEAR ALL ; INSERT DATA { GRAPH <g> {", "is not one statement"),
+    (f"<http://other> <http://x/p> \"v\" .", "wrong subject"),
+    (f"<{I}> <http://x/p> \"v\" . <{I}> <http://x/p> \"w\" .", "not one statement"),
+    (f"<{I}> ex:p \"v\" .", "not one statement"),
+])
+def test_bad_triple_shapes_are_refused_and_never_recorded(wire, t, why):
+    seen = wire()
+    w, recs = _service_writer()
+    r = w.append(SERVICE, graph="http://m/g", iri=I, triples=[T1, t])
+    assert r.outcome == "refused" and "triples[1]" in r.detail and why in r.detail
+    r = w.replace_properties(SERVICE, graph="http://m/g", iri=I,
+                             predicates=["http://x/p", "http://m/p1"], triples=[T1, t])
+    assert r.outcome == "refused" and "triples[1]" in r.detail
+    assert seen["n"] == 0 and recs == []
+
+
+def test_replace_predicate_must_be_named_and_a_needs_rdf_type(wire):
+    seen = wire()
+    w = _jena()
+    kw = dict(graph="http://m/g", iri=I)
+    r = w.replace_properties(PERSON, predicates=["http://m/p1"],
+                             triples=[f"<{I}> <http://m/other> \"v\" ."], **kw)
+    assert r.outcome == "refused" and "not named" in r.detail
+    assert w.replace_properties(PERSON, predicates=["http://m/p1"],
+                                triples=[f"<{I}> a <http://x/C> ."], **kw).outcome == "refused"
+    rdf_type = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    assert w.replace_properties(PERSON, predicates=[rdf_type, "http://m/p1"],
+                                triples=[f"<{I}> a <http://x/C> .", T1], **kw).outcome == "written"
+    assert seen["n"] == 1
+
+
+def test_upsert_does_not_apply_the_shape_rule(wire):
+    seen = wire()
+    assert _jena().upsert(PERSON, graph="http://m/g", iri=I,
+                          triples=["<http://other> <http://x/p> <http://x/o> ."]).outcome == "written"
+    assert seen["n"] == 1

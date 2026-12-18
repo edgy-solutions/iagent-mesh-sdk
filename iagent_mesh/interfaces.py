@@ -1841,8 +1841,9 @@ to a service, so it is never a valid key there)."""
 class WriteRecord(BaseModel):
     """What a writer passes to its record sink before an admitted ``append`` or
     ``replace_properties`` runs. It names the writer: the service itself when a service writes.
-    ``capability`` is set exactly when a service was admitted by holding one. It is an audit
-    record, never part of the result.
+    ``capability`` is set exactly when a service was admitted by holding one. ``on_behalf_of`` is
+    the initiator's own ``on_behalf_of``, so a delegate's write records the person it acted for
+    (provenance, never a gate input). It is an audit record, never part of the result.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -1853,6 +1854,7 @@ class WriteRecord(BaseModel):
     graph: str
     iri: str
     capability: Optional[str] = None
+    on_behalf_of: Optional[str] = None
 
 
 @runtime_checkable
@@ -1907,6 +1909,12 @@ class MeshOntologyWriter(Protocol):
         class docstring. An empty or malformed ``graph`` or ``iri``, and empty ``triples``, are
         ``refused``.
 
+        Each element of ``triples`` must be exactly ONE statement whose subject is ``<iri>``: a
+        predicate that is an IRI ref (or ``a``), an object that is an IRI ref or a quoted literal
+        with optional ``^^<datatype>`` or ``@lang``, then a final ``.``. Anything else is
+        `refused`, naming the 0-based index of the triple; this is checked before identity, so a
+        refused input is never recorded. (`upsert` does not apply this rule.)
+
         | outcome       | when                                                           |
         |---------------|----------------------------------------------------------------|
         | `written`     | the store accepted the insert                                  |
@@ -1928,6 +1936,9 @@ class MeshOntologyWriter(Protocol):
         predicate is in ``predicates``. Refused when ``predicates`` or ``triples`` is empty, any
         predicate is not a safe absolute IRI, or ``graph`` or ``iri`` is bad. Identity as for
         :meth:`append`.
+
+        Each triple must follow the :meth:`append` shape rule, and its predicate must also be one
+        of ``predicates`` (``a`` only when ``rdf:type`` is named); otherwise `refused`.
 
         | outcome       | when                                                           |
         |---------------|----------------------------------------------------------------|

@@ -611,6 +611,7 @@ def check_ontology_writer_append_contract(
     *,
     call_append_first: Callable[[], MeshWriteResult],
     call_append_second: Callable[[], MeshWriteResult],
+    call_append_escaping_triple: Callable[[], MeshWriteResult],
     read_properties: Callable[[], "set[tuple[str, str]]"],
     first_pairs: "set[tuple[str, str]]",
     second_pairs: "set[tuple[str, str]]",
@@ -618,8 +619,10 @@ def check_ontology_writer_append_contract(
     """``MeshOntologyWriter.append`` inserts and deletes nothing.
 
     The two calls append different triples to the same ``iri`` in the same graph.
-    ``read_properties`` returns the ``(predicate, object)`` pairs of that ``iri`` in that graph,
-    read AFTER both. ``first_pairs`` and ``second_pairs`` are the pairs each append adds.
+    ``call_append_escaping_triple`` appends a triple string that is not one statement of the
+    ``iri`` (for example one that closes the GRAPH clause); it must be ``refused`` and leave the
+    graph unchanged. ``read_properties`` returns the ``(predicate, object)`` pairs of that
+    ``iri`` in that graph, read AFTER both. ``first_pairs`` and ``second_pairs`` are the pairs each append adds.
     """
     op = "ontology.append"
     for label, call in (("first", call_append_first), ("second", call_append_second)):
@@ -636,12 +639,20 @@ def check_ontology_writer_append_contract(
     if missing_first:
         _fail(op, f"an append deleted what was there: after the second append the first "
                   f"append's pairs {sorted(missing_first)!r} are gone")
+    before = set(present)
+    r = call_append_escaping_triple()
+    if r.outcome != "refused":
+        _fail(op, f"an append accepted a triple that is not one statement of its iri: "
+                  f"outcome={r.outcome!r}")
+    if set(read_properties()) != before:
+        _fail(op, "an append changed the graph on a triple that is not one statement of its iri")
 
 
 def check_ontology_writer_replace_properties_contract(
     *,
     call_seed: Callable[[], MeshWriteResult],
     call_replace: Callable[[], MeshWriteResult],
+    call_replace_with_unnamed_predicate: Callable[[], MeshWriteResult],
     read_properties: Callable[[], "set[tuple[str, str]]"],
     other_pair: "tuple[str, str]",
     old_pair: "tuple[str, str]",
@@ -651,7 +662,9 @@ def check_ontology_writer_replace_properties_contract(
 
     ``call_seed`` puts ``other_pair`` and ``old_pair`` on the ``iri`` (a fixture may use
     ``append``). ``call_replace`` replaces ``old_pair``'s predicate with ``new_pair``.
-    ``read_properties`` returns the ``iri``'s pairs in that graph, read AFTER the replace.
+    ``call_replace_with_unnamed_predicate`` passes a triple whose predicate is not in
+    ``predicates``; it must be ``refused`` and leave the graph unchanged. ``read_properties``
+    returns the ``iri``'s pairs in that graph, read AFTER the replace.
     """
     op = "ontology.replace_properties"
     assert_fixture_discriminates(
@@ -672,6 +685,14 @@ def check_ontology_writer_replace_properties_contract(
         _fail(op, f"replace_properties did not remove the old value {old_pair!r}")
     if new_pair not in present:
         _fail(op, f"replace_properties did not insert the new value {new_pair!r}")
+    before = set(present)
+    r = call_replace_with_unnamed_predicate()
+    if r.outcome != "refused":
+        _fail(op, f"replace_properties accepted a triple whose predicate is not named: "
+                  f"outcome={r.outcome!r}")
+    if set(read_properties()) != before:
+        _fail(op, "replace_properties changed the graph on a triple whose predicate is not "
+                  "named")
 
 
 def check_ontology_writer_service_capability_contract(
@@ -679,6 +700,7 @@ def check_ontology_writer_service_capability_contract(
     call_as_capable_service: Callable[[], MeshWriteResult],
     call_as_service_without_capability: Callable[[], MeshWriteResult],
     call_as_service_when_decider_raises: Callable[[], MeshWriteResult],
+    call_as_service_when_decider_returns_non_bool: Callable[[], MeshWriteResult],
     call_as_service_with_no_sink: Callable[[], MeshWriteResult],
     call_as_service_when_sink_raises: Callable[[], MeshWriteResult],
     call_upsert_as_capable_service: Callable[[], MeshWriteResult],
@@ -717,6 +739,8 @@ def check_ontology_writer_service_capability_contract(
     cases = (
         ("admitted a service without the capability", call_as_service_without_capability),
         ("admitted a service when the decider raised", call_as_service_when_decider_raises),
+        ("admitted a service when the decider returned a non-bool",
+         call_as_service_when_decider_returns_non_bool),
         ("admitted a service with no record sink", call_as_service_with_no_sink),
         ("wrote when the record sink raised", call_as_service_when_sink_raises),
         ("upsert admitted a service", call_upsert_as_capable_service),

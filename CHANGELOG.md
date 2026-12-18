@@ -11,7 +11,8 @@ version field — it stays at the value it forked from until a release ceremony 
 ### Added
 - `MeshOntologyWriter.append` inserts triples into a graph and deletes nothing, for append-only records.
 - `MeshOntologyWriter.replace_properties` deletes the IRI's triples for the predicates it is given and inserts new ones in one update, so the IRI's other triples in the graph stay.
-- A service that holds the declared capability may `append` and `replace_properties`, and is recorded as the writer; `upsert` stays closed to services. `JenaOntologyWriter` takes `service_capabilities`, `capability_granted` and `record_write` for this.
+- `append` and `replace_properties` refuse any triple that is not one statement with the IRI as subject, and `replace_properties` also refuses a predicate it was not given, so a triple string cannot escape the GRAPH scope; `upsert` is unchanged.
+- A service that holds the declared capability may `append` and `replace_properties`, and is recorded as the writer; `upsert` stays closed to services, and a decider must answer exactly `True`. `WriteRecord.on_behalf_of` records the person a delegate acted for. `JenaOntologyWriter` takes `service_capabilities`, `capability_granted` and `record_write` for this.
 - `WriteRecord` and `ONTOLOGY_WRITE_OPERATIONS`, exported from the package root: the record a writer passes to its sink before an admitted write, and the three operation names.
 - `check_ontology_writer_append_contract`, `check_ontology_writer_replace_properties_contract` and `check_ontology_writer_service_capability_contract`, the conformance arms for the new methods and the service rule, exported from the package root.
 

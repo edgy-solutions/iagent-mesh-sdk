@@ -863,6 +863,16 @@ constant a reader re-derives to compare against.
 | `append(initiator, *, graph, iri, triples)` | `INSERT DATA` into `graph`; deletes nothing, so it is the method for append-only records. Empty `triples`, or a bad `graph` or `iri`, is `refused`. | `written`, `refused`, `failed`, `unreachable` |
 | `replace_properties(initiator, *, graph, iri, predicates, triples)` | For each predicate, deletes `<iri> <predicate> ?o` within `graph`, then inserts `triples`, in one update request. Other predicates of `iri` are untouched, which `upsert` (it deletes every triple of the IRI) cannot promise. Refused on empty `predicates` or `triples`, an unsafe predicate IRI, or a bad `graph` or `iri`. The caller's obligation, not parsed: every triple's subject is `iri` and its predicate is in `predicates`. | `written`, `refused`, `failed`, `unreachable` |
 
+**Triple rule** (`append` and `replace_properties` only; `upsert` is untouched). Each element of
+`triples` must be exactly one statement: subject `<iri>`, predicate an IRI ref or `a`, object an
+IRI ref or a quoted literal with optional `^^<datatype>` or `@lang`, then a final `.`. In
+`replace_properties` the predicate must also be one of `predicates` (`a` only when `rdf:type` is
+named). Anything else is `refused`, naming the triple's 0-based index, before identity is
+checked, so a refused input is never recorded. This keeps a triple string such as
+`} } ; CLEAR ALL ; INSERT DATA { GRAPH <g> {` from escaping the GRAPH scope. The rule is the
+shared function `iagent_mesh.writers.jena.check_triple_shape`. The decider's answer must be
+exactly `True`; any other value, including a truthy one, is refused.
+
 **Identity.** `upsert` is unchanged: person or delegate. `append` and `replace_properties` admit a
 person or delegate, or a service when the implementation was configured with a capability for that
 operation, the deployment's decider grants it to `initiator.authz_id or initiator.subject`, and a
@@ -871,9 +881,9 @@ record sink is configured. `JenaOntologyWriter` takes these as `service_capabili
 and `record_write`. A service is refused when no capability is configured, the decider says no,
 the decider raises (fail closed), or there is no sink.
 
-**`WriteRecord`** (`subject`, `kind`, `operation`, `graph`, `iri`, `capability`) is passed to the
+**`WriteRecord`** (`subject`, `kind`, `operation`, `graph`, `iri`, `capability`, `on_behalf_of`) is passed to the
 record sink BEFORE the store is written, naming the writer: the service itself when a service
-writes. `capability` is set exactly when a service was admitted by holding one. If the sink raises,
+writes. `capability` is set exactly when a service was admitted by holding one; `on_behalf_of` is the initiator's own, so a delegate's write records the person it acted for. If the sink raises,
 the call is `refused` and nothing is written. It is an audit record, never part of the result.
 `ONTOLOGY_WRITE_OPERATIONS` names the three operations.
 
@@ -1176,14 +1186,16 @@ from iagent_mesh.conformance import (
 ```
 
 - `check_ontology_writer_append_contract`: two appends to one `iri` and graph; after both, the
-  read must hold every pair of each. Fails when an append deleted what was there, or its own pairs
+  read must hold every pair of each, and an append of a triple that is not one statement of the
+  `iri` must be refused with the graph unchanged. Fails when an append deleted what was there, or its own pairs
   are missing.
 - `check_ontology_writer_replace_properties_contract`: seed an "other" and an "old" pair, replace
-  the old predicate. Fails when the other pair is gone, the old pair remains, or the new pair is
+  the old predicate; a replace carrying a predicate not in `predicates` must be refused with the
+  graph unchanged. Fails when the other pair is gone, the old pair remains, or the new pair is
   absent.
 - `check_ontology_writer_service_capability_contract`: the capable service is `written`, adds
   exactly one `WriteRecord` naming the service and the capability, and moves the store write count
-  by one. A service without the capability, with a raising decider, with no sink, with a raising
+  by one. A service without the capability, with a raising decider, with a decider that returns a non-bool, with no sink, with a raising
   sink, or calling `upsert`, is `refused` and writes nothing.
 
 ---
