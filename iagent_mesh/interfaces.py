@@ -84,6 +84,7 @@ __all__ = [
     "MeshArtifacts",
     "DataRef",
     "MeshData",
+    "MeshCatalogue",
     "MESH_COLLECTION_META",
     "CollectionMarker",
     "CorruptCollectionMarker",
@@ -1285,6 +1286,123 @@ class MeshData(Protocol):
         entitled to resolve it" — the same ambiguity :class:`MeshArtifacts` already carries for
         ``get``, for the same reason: telling the two apart would let a caller probe a dataset's
         mere existence under an entitlement that only covers resolving it.
+        """
+
+
+@runtime_checkable
+class MeshCatalogue(Protocol):
+    """Named reads over the data catalogue — whatever holds datasets, lineage and registered tools
+    (DataHub today), read through ONE contract instead of a route hand-built per shape.
+
+    **ADDED 2026-12-18, ARCHITECT RULING: "Catalogue: MeshCatalogue for the 5, declared exceptions
+    for the 3."** The five are the data reads of invincible-agent's Engine D wrapper:
+    ``/resolve_instance``, ``/lineage_edges``, ``/lineage_by_platform``, ``/query_metadata``
+    (here ``search``) and ``/find_tools`` (here ``tools_for``). The wrapper becomes the DataHub
+    implementation; its callers use :class:`iagent_mesh.catalogue.MeshCatalogueRemoteClient`. The
+    row types are in :mod:`iagent_mesh.catalogue` (this module cannot import it: it imports this
+    one), so every method here is typed ``MeshResult`` and names its row type below.
+
+    Every URN is OPAQUE: carried and compared for equality, never parsed.
+
+    **OBLIGATIONS ON AN IMPLEMENTATION**
+
+    - **Identity.** Every method takes ``initiator`` first and calls
+      :meth:`Initiator.require_person`, the rule :class:`MeshGraph` and the other read Protocols
+      document. That call refuses a service (:class:`ServiceIdentityRefused`) and a delegate
+      (:class:`DelegateIdentityRefused`) by raising.
+    - **Entitlement.** An unentitled read is ``empty``, indistinguishable from "no such thing" —
+      the same collapse :class:`MeshArtifacts` and :class:`MeshData` make, for the same reason.
+      THE IMPLEMENTATION decides entitlement from the initiator. This Protocol carries NO grant
+      argument and in particular no caller-asserted ``entitled_domains``: a caller that names its
+      own grants has made the gate a suggestion.
+    - **Lineage reveals nothing.** :meth:`lineage_edges` returns only edges whose BOTH ends are in
+      ``urns``. A URN the caller did not send never appears in a result.
+    - **Modes.** On ``answered``, ``mode`` is one of :attr:`MODES`; on ``empty``, ``failed`` and
+      ``unreachable`` it is None. ``"truncated"`` means the substrate held more than was returned
+      (the search hit ``limit``, a resolve page came back full, a lineage walk hit its cap);
+      ``"complete"`` is every other answer. :meth:`lineage_edges` and :meth:`tools_for` may always
+      answer ``"complete"``.
+    - **Outcomes.** ``answered``, ``empty``, ``failed``, ``unreachable``, as everywhere else; each
+      method carries its own table.
+    """
+
+    MODES: tuple[str, ...] = ("complete", "truncated")
+
+    def resolve_instance(
+        self, initiator: Initiator, identifier: str, *, query: str = ""
+    ) -> MeshResult:
+        """The catalogue instances an identifier-shaped token may name. Rows are
+        :class:`~iagent_mesh.catalogue.CatalogueInstance`; ``query`` is optional surrounding text
+        that narrows the match.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more instances matched | one or more, each a :class:`CatalogueInstance` | none |
+        | ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+        | ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+        ``"truncated"`` when a resolve page came back full.
+        """
+
+    def lineage_edges(self, initiator: Initiator, urns: Sequence[str]) -> MeshResult:
+        """Direct lineage edges BETWEEN THE GIVEN URNS ONLY. Rows are
+        :class:`~iagent_mesh.catalogue.LineageEdge`. An edge from a URN in ``urns`` to one that is
+        not in it is not returned, and the URN outside never appears.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more edges between the given URNs exist | one or more, each a :class:`LineageEdge` | none |
+        | ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+        | ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+        May always answer ``"complete"``.
+        """
+
+    def lineage_by_platform(
+        self, initiator: Initiator, urn: str, *, platforms: Sequence[str] = ()
+    ) -> MeshResult:
+        """The upstream nodes of ``urn``, optionally only those on ``platforms`` (empty means all
+        of them). Rows are :class:`~iagent_mesh.catalogue.LineageNode`; ``degree`` is the hops
+        upstream of ``urn``.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more upstream nodes were found | one or more, each a :class:`LineageNode` | none |
+        | ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+        | ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+        ``"truncated"`` when the walk hit its cap.
+        """
+
+    def search(self, initiator: Initiator, text: str, *, limit: int = 10) -> MeshResult:
+        """Assets matching free text. Rows are :class:`~iagent_mesh.catalogue.CatalogueAsset`, no
+        more than ``limit``. ``limit`` from 1 to 100; anything else is a ``ValueError``.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more assets matched | one or more, each a :class:`CatalogueAsset` | none |
+        | ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+        | ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+        ``"truncated"`` when the search hit ``limit`` with more behind it.
+        """
+
+    def tools_for(self, initiator: Initiator, class_uri: str) -> MeshResult:
+        """The registered tools that serve the ontology class ``class_uri``. Rows are
+        :class:`~iagent_mesh.catalogue.CatalogueTool`.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more tools serve the class | one or more, each a :class:`CatalogueTool` | none |
+        | ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+        | ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+        May always answer ``"complete"``.
         """
 
 

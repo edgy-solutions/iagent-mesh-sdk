@@ -35,6 +35,7 @@ from .interfaces import (
     CorruptCollectionMarker,
     DelegateIdentityRefused,
     Initiator,
+    MeshCatalogue,
     ServiceIdentityRefused,
     collection_marker,
     marker_predates_collection,
@@ -72,6 +73,10 @@ __all__ = [
     "check_mesh_artifacts_list_by_kind_contract",
     "check_mesh_data_entitlement_contract",
     "check_mesh_data_size_gate_contract",
+    "check_mesh_catalogue_entitlement_contract",
+    "check_mesh_catalogue_lineage_edges_contract",
+    "check_mesh_catalogue_truncation_contract",
+    "check_mesh_catalogue_identity_contract",
     "check_system_of_record_query_contract",
     "check_system_of_record_query_independence_contract",
     "check_provenance_floor_contract",
@@ -1564,6 +1569,156 @@ def check_mesh_data_size_gate_contract(
         _fail(op, "an oversized resolve failed with no detail naming the gate — 'something went "
                   "wrong' is how an operator relearns the pod-killing incident this arm exists "
                   "to keep from repeating silently")
+
+
+# ── the MeshCatalogue arms, added 2026-12-18 — the architect's "MeshCatalogue for the 5" ruling ──
+
+
+def check_mesh_catalogue_entitlement_contract(
+    *,
+    op: str,
+    call_entitled: Callable[[], MeshResult],
+    call_unentitled: Callable[[], MeshResult],
+    call_absent: Callable[[], MeshResult],
+) -> None:
+    """Proves an unentitled catalogue read is `empty`, indistinguishable from "no such thing" —
+    the same collapse `check_mesh_artifacts_entitlement_contract` proves for artifacts, run once
+    per `MeshCatalogue` method (`op` names it; a fixture calls this five times).
+
+    `call_entitled` reads something the fixture grants the initiator: `answered`, with rows and a
+    `mode` in `MeshCatalogue.MODES`. `call_unentitled` makes the SAME read as an initiator the
+    fixture refuses: `empty`. `call_absent` reads something the fixture never held, as the
+    entitled initiator: `empty`. Discriminates entitled against unentitled ONLY — absent and
+    unentitled are required to be alike, so asking the fixture to tell them apart would be asking
+    for the side channel this arm refuses.
+    """
+    where = f"catalogue.{op}"
+
+    entitled = call_entitled()
+    if entitled.outcome != "answered" or not entitled.rows:
+        _fail(where, f"an initiator entitled to what the fixture holds got "
+                     f"outcome={entitled.outcome!r} with {len(entitled.rows)} rows, not "
+                     f"'answered' with rows. Nothing proves entitlement is a real gate if the one "
+                     f"case meant to pass does not")
+    if entitled.mode not in MeshCatalogue.MODES:
+        _fail(where, f"an answered read carried mode {entitled.mode!r}, not one of "
+                     f"{list(MeshCatalogue.MODES)}. Every answer says whether it is cut")
+
+    unentitled = call_unentitled()
+    if unentitled.outcome != "empty":
+        _fail(where, f"an initiator NOT entitled to what the fixture holds got "
+                     f"outcome={unentitled.outcome!r}, not 'empty'. Anything but 'empty' (rows, or "
+                     f"a distinguishable failure) lets a caller probe what exists under a grant "
+                     f"that does not cover it")
+
+    absent = call_absent()
+    if absent.outcome != "empty":
+        _fail(where, f"a read for something the fixture never held produced "
+                     f"outcome={absent.outcome!r}, not 'empty' — the ordinary absent case")
+
+    assert_fixture_discriminates(
+        f"{where} entitled vs unentitled", entitled, unentitled, describe=lambda r: r.outcome
+    )
+
+
+def check_mesh_catalogue_lineage_edges_contract(
+    *,
+    call: Callable[[], MeshResult],
+    asked_urns: Collection[str],
+    unasked_urn: str,
+) -> None:
+    """Proves `lineage_edges` reveals nothing the caller did not send: every edge returned has
+    BOTH ends in `asked_urns`.
+
+    The fixture's store holds an edge between two asked URNs AND an edge from an asked URN to
+    `unasked_urn`, which is not asked. `call` is the read with `asked_urns`. An implementation that
+    walks the store's edges without filtering the far end returns the second edge, and the
+    failure names the URN it revealed.
+    """
+    op = "catalogue.lineage_edges"
+    asked = set(asked_urns)
+    if unasked_urn in asked:
+        _fail(op, f"the fixture is unsound: {unasked_urn!r} is in asked_urns, so there is no "
+                  f"unasked URN to reveal")
+
+    result = call()
+    if result.outcome != "answered" or not result.rows:
+        _fail(op, f"the fixture holds an edge between two asked URNs and got "
+                  f"outcome={result.outcome!r} with {len(result.rows)} rows, not 'answered' with "
+                  f"at least one edge")
+    for edge in result.rows:
+        for urn in (edge.upstream, edge.downstream):
+            if urn not in asked:
+                _fail(op, f"revealed {urn!r}, a URN the caller did not send"
+                          f"{' — the very one the fixture planted' if urn == unasked_urn else ''}"
+                          f". An edge is returned only when both ends were asked for")
+
+
+def check_mesh_catalogue_truncation_contract(
+    *,
+    op: str,
+    call_over: Callable[[], MeshResult],
+    call_under: Callable[[], MeshResult],
+) -> None:
+    """Proves a cut answer says so. `call_over` reads where the store holds more than the read can
+    return and must answer with mode `"truncated"`; `call_under` reads where nothing was left
+    behind and must answer with mode `"complete"`. `op` names the method.
+
+    An implementation that cuts at its cap and reports `"complete"` hands a caller a partial list
+    it will treat as the whole; one that always says `"truncated"` makes the mode carry no
+    information.
+    """
+    where = f"catalogue.{op}"
+
+    over = call_over()
+    if over.outcome != "answered":
+        _fail(where, f"the read the fixture built to exceed its cap got "
+                     f"outcome={over.outcome!r}, not 'answered'")
+    if over.mode == "complete":
+        _fail(where, "served a cut answer as complete: the store held more than was returned and "
+                     "the mode said \"complete\"")
+    if over.mode != "truncated":
+        _fail(where, f"a cut answer carried mode {over.mode!r}, not 'truncated'")
+
+    under = call_under()
+    if under.outcome != "answered":
+        _fail(where, f"the read the fixture built to fit under its cap got "
+                     f"outcome={under.outcome!r}, not 'answered'")
+    if under.mode == "truncated":
+        _fail(where, "named a full answer truncated: nothing was left behind and the mode said "
+                     "\"truncated\"")
+    if under.mode != "complete":
+        _fail(where, f"a full answer carried mode {under.mode!r}, not 'complete'")
+
+
+def check_mesh_catalogue_identity_contract(
+    *,
+    op: str,
+    call_as_service: Callable[[], Any],
+    call_as_delegate: Callable[[], Any],
+) -> None:
+    """Proves a catalogue read refuses a service and a delegate by RAISING, the way the read
+    Protocols do (`Initiator.require_person`, as `check_offline` expects of every read): a service
+    raises `ServiceIdentityRefused`, a delegate raises `DelegateIdentityRefused`. Returning any
+    result, `empty` included, is an admission.
+    """
+    where = f"catalogue.{op}"
+
+    for label, call, expected in (
+        ("SERVICE", call_as_service, ServiceIdentityRefused),
+        ("DELEGATE", call_as_delegate, DelegateIdentityRefused),
+    ):
+        try:
+            call()
+        except expected:
+            continue
+        except (ServiceIdentityRefused, DelegateIdentityRefused) as exc:
+            _fail(where, f"refused a {label} identity by raising {type(exc).__name__}, not "
+                         f"{expected.__name__}")
+        else:
+            _fail(where, f"admitted a {label} identity. A catalogue read refuses both a service "
+                         f"and a delegate, because it records provenance only a person can be "
+                         f"asked about")
 
 
 # ── check_graph_writer_write_node_contract, added 2026-10-01 — opens v0.9.6 scope, for Lane 1

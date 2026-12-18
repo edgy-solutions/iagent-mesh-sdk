@@ -65,6 +65,14 @@ from .graph_manifest import (
 # only `typing` and `pydantic`, both already hard dependencies and neither a web framework. If a
 # future edit gives one of them a server dependency, `test_the_sdk_imports_without_a_web_framework`
 # reds — that seal imports the PACKAGE, so it covers every name added here.
+from .catalogue import (
+    CatalogueAsset,
+    CatalogueInstance,
+    CatalogueTool,
+    LineageEdge,
+    LineageNode,
+    MeshCatalogueRemoteClient,
+)
 from .conformance import (
     ConformanceFailure,
     assert_fixture_discriminates,
@@ -81,6 +89,10 @@ from .conformance import (
     check_mesh_artifacts_list_by_kind_contract,
     check_mesh_data_entitlement_contract,
     check_mesh_data_size_gate_contract,
+    check_mesh_catalogue_entitlement_contract,
+    check_mesh_catalogue_lineage_edges_contract,
+    check_mesh_catalogue_truncation_contract,
+    check_mesh_catalogue_identity_contract,
     check_offline,
     check_ontology_contract,
     check_ontology_writer_contract,
@@ -139,6 +151,7 @@ from .interfaces import (
     Embedder,
     Initiator,
     MeshArtifacts,
+    MeshCatalogue,
     MeshData,
     MeshGraph,
     MeshGraphWriter,
@@ -520,6 +533,10 @@ __all__ = [
     "check_mesh_artifacts_list_by_kind_contract",
     "check_mesh_data_entitlement_contract",
     "check_mesh_data_size_gate_contract",
+    "check_mesh_catalogue_entitlement_contract",
+    "check_mesh_catalogue_lineage_edges_contract",
+    "check_mesh_catalogue_truncation_contract",
+    "check_mesh_catalogue_identity_contract",
     "check_offline",
     "check_ontology_contract",
     "check_ontology_writer_contract",
@@ -550,6 +567,13 @@ __all__ = [
     "Initiator",
     "MeshArtifacts",
     "MeshData",
+    "MeshCatalogue",
+    "CatalogueInstance",
+    "LineageEdge",
+    "LineageNode",
+    "CatalogueAsset",
+    "CatalogueTool",
+    "MeshCatalogueRemoteClient",
     "MeshGraph",
     "MeshGraphWriter",
     "MeshOntology",
