@@ -6,7 +6,7 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## 0.9.33 — unreleased
+## 0.9.33 — released 2026-12-18
 
 ### Added
 - `MeshVectorsWriter.write_with_payload` upserts an object as `write` does and stores a payload with it. Each write replaces the whole object, and a key the writer sets itself or a value outside `PayloadValue` is refused with a detail naming the key.
