@@ -6,9 +6,14 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## Unreleased — no version assigned
+## 0.9.33 — released 2026-12-18
 
 ### Added
+- `MeshVectorsWriter.write_with_payload` upserts an object as `write` does and stores a payload with it. Each write replaces the whole object, and a key the writer sets itself or a value outside `PayloadValue` is refused with a detail naming the key.
+- `PayloadValue`, the value types a vectors payload carries: a string, a boolean, a timezone-aware datetime, or a sequence of strings. It is exported from the package root.
+- `check_vectors_writer_payload_contract` and `check_vectors_writer_key_contract`, the conformance arms for the payload rules and for how an id becomes a key. Both are exported from the package root. Asked for by invincible-agent/lane/sdk.
+- Embed reuse for `write` and `write_with_payload`. The writer stores an embed key computed from everything that feeds the embedding: the text, the embedder's model, version and dimension, and any prefix the writer adds. When a later write's key matches, the writer reuses the stored vector and does not call the embedder, so a mark-complete write or an unchanged re-registration does not embed again. Such a write is `written` even when the embedder is down. `relocate` and a vectorless write leave no key, so the next write embeds. Required by the architect before this release.
+- `check_vectors_writer_embed_reuse_contract`, the conformance arm for embed reuse, exported from the package root. It checks reuse on a match and a kept vector, an embed after a change of text or embedder, after `relocate` and after a vectorless write, and reuse with the embedder down without a call to that embedder. Its fixture gives a counter for each of the three writers' embedders (`embed_calls`, `other_embed_calls`, `failing_embed_calls`) and reads the stored vector (`stored_vector`). A writer that always embeds is caught.
 - `CallerIdentity` (`iagent_mesh/transport_auth.py`) gains `require_bearer_for_relay()` — the
   durable, provider-generic form of a relay mechanism first built Engine-O-specific. A node that
   cannot answer its own request in-process may now relay "the caller's own verified bearer,
@@ -33,12 +38,15 @@ version field — it stays at the value it forked from until a release ceremony 
   `docs/jupyter_guide.md` §4.
 
 ### Changed
+- `MeshVectorsWriter`'s text now says how an id becomes a key (an id that is already a key is stored unchanged, any other id is derived the same way by every method) and that `write` is `write_with_payload` with an empty payload. No existing signature changes.
+- `check_vectors_writer_payload_contract`: its failing-embedder step now writes a text no earlier step embedded, so a writer that reuses vectors has nothing to reuse there.
 - Every sample that builds a `CortexDataClient` for a person now sends that person's own token
   (`jwt_token=caller.require_bearer_for_relay()`) beside the name: both guides, two docstrings and
   two templates. Ruled 2026-12-13: anything acting for a signed-in person sends that person's
   token, and a service that only names the person is refused. Existing handlers that pass the name
   alone still run, and need the same change. `tests/test_samples_send_the_persons_token.py` keeps
   the samples to it.
+
 
 ## 0.9.32 — released 2026-12-16
 
