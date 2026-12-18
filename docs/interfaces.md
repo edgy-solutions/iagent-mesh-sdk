@@ -854,7 +854,28 @@ constant a reader re-derives to compare against.
 | --- | --- | --- |
 | `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)` | **Amended four times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open. |
 | `MeshVectorsWriter` | `write(initiator, *, collection, id, text, domains=(), vector_required=True)`; `write_with_payload(initiator, *, collection, id, text, payload, domains=(), vector_required=True)`; `relocate(initiator, *, collection, id, vector)`; `delete(initiator, *, collection, id)`; `has(initiator, *, collection, id)` | **Two methods on purpose for `write`/`relocate`.** `write` embeds `text` via the injected `Embedder`; `relocate` takes a precomputed vector for migration/backfill only. One method accepting either would make "supply your own vector" a normal-looking parameter on the everyday path. `write_with_payload` joined 2026-12-14: it stores a payload with the object, and each write replaces the whole object. `delete` joined 2026-09-30; `has` joined 2026-10-07, opening v0.9.9 scope, giving this Protocol write/has/delete parity with `MeshGraphWriter`'s trio **in shape**, not in name — see `MeshVectorsWriter`'s own docstring for why it keeps `has` rather than adopting `has_node`'s `_node` suffix: it has no node/edge distinction on the same class to disambiguate against. |
-| `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. |
+| `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)`; `append(initiator, *, graph, iri, triples)`; `replace_properties(initiator, *, graph, iri, predicates, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. `append` and `replace_properties` joined 2026-12-18. |
+
+#### `append`, `replace_properties`, and a service that holds a capability, ruled 2026-12-18
+
+| Method | What it does | Outcomes |
+| --- | --- | --- |
+| `append(initiator, *, graph, iri, triples)` | `INSERT DATA` into `graph`; deletes nothing, so it is the method for append-only records. Empty `triples`, or a bad `graph` or `iri`, is `refused`. | `written`, `refused`, `failed`, `unreachable` |
+| `replace_properties(initiator, *, graph, iri, predicates, triples)` | For each predicate, deletes `<iri> <predicate> ?o` within `graph`, then inserts `triples`, in one update request. Other predicates of `iri` are untouched, which `upsert` (it deletes every triple of the IRI) cannot promise. Refused on empty `predicates` or `triples`, an unsafe predicate IRI, or a bad `graph` or `iri`. The caller's obligation, not parsed: every triple's subject is `iri` and its predicate is in `predicates`. | `written`, `refused`, `failed`, `unreachable` |
+
+**Identity.** `upsert` is unchanged: person or delegate. `append` and `replace_properties` admit a
+person or delegate, or a service when the implementation was configured with a capability for that
+operation, the deployment's decider grants it to `initiator.authz_id or initiator.subject`, and a
+record sink is configured. `JenaOntologyWriter` takes these as `service_capabilities`
+(operation to capability; only the two new operations are valid keys), `capability_granted`
+and `record_write`. A service is refused when no capability is configured, the decider says no,
+the decider raises (fail closed), or there is no sink.
+
+**`WriteRecord`** (`subject`, `kind`, `operation`, `graph`, `iri`, `capability`) is passed to the
+record sink BEFORE the store is written, naming the writer: the service itself when a service
+writes. `capability` is set exactly when a service was admitted by holding one. If the sink raises,
+the call is `refused` and nothing is written. It is an audit record, never part of the result.
+`ONTOLOGY_WRITE_OPERATIONS` names the three operations.
 
 #### `MeshGraphWriter` — identity separate from payload, ruled 2026-09-29
 
@@ -1143,6 +1164,27 @@ both the delete and insert half of the update — so this arm closes a gap in
 the *conformance suite's* coverage, not in the reference writer, which
 `tests/test_jena_writer.py::test_upserts_into_two_different_graphs_never_cross_reference_each_other`
 now also proves directly against the SPARQL body it sends.
+
+#### Three arms, added 2026-12-18: append, replace_properties, service capability
+
+```python
+from iagent_mesh.conformance import (
+    check_ontology_writer_append_contract,
+    check_ontology_writer_replace_properties_contract,
+    check_ontology_writer_service_capability_contract,
+)
+```
+
+- `check_ontology_writer_append_contract`: two appends to one `iri` and graph; after both, the
+  read must hold every pair of each. Fails when an append deleted what was there, or its own pairs
+  are missing.
+- `check_ontology_writer_replace_properties_contract`: seed an "other" and an "old" pair, replace
+  the old predicate. Fails when the other pair is gone, the old pair remains, or the new pair is
+  absent.
+- `check_ontology_writer_service_capability_contract`: the capable service is `written`, adds
+  exactly one `WriteRecord` naming the service and the capability, and moves the store write count
+  by one. A service without the capability, with a raising decider, with no sink, with a raising
+  sink, or calling `upsert`, is `refused` and writes nothing.
 
 ---
 

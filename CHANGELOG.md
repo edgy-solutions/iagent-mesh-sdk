@@ -6,6 +6,15 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased — no version assigned
+
+### Added
+- `MeshOntologyWriter.append` inserts triples into a graph and deletes nothing, for append-only records.
+- `MeshOntologyWriter.replace_properties` deletes the IRI's triples for the predicates it is given and inserts new ones in one update, so the IRI's other triples in the graph stay.
+- A service that holds the declared capability may `append` and `replace_properties`, and is recorded as the writer; `upsert` stays closed to services. `JenaOntologyWriter` takes `service_capabilities`, `capability_granted` and `record_write` for this.
+- `WriteRecord` and `ONTOLOGY_WRITE_OPERATIONS`, exported from the package root: the record a writer passes to its sink before an admitted write, and the three operation names.
+- `check_ontology_writer_append_contract`, `check_ontology_writer_replace_properties_contract` and `check_ontology_writer_service_capability_contract`, the conformance arms for the new methods and the service rule, exported from the package root.
+
 ## 0.9.33 — released 2026-12-18
 
 ### Added
