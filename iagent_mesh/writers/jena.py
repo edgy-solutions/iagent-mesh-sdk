@@ -48,16 +48,17 @@ behaviour for every caller that doesn't need this.
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
 import httpx
 
-from ..interfaces import Initiator, ServiceIdentityRefused
+from ..interfaces import Initiator, ServiceIdentityRefused, WriteRecord
 from ..write_results import MeshWriteResult
 
 __all__ = ["JenaOntologyWriter"]
 
+_SERVICE_OPENABLE = ("ontology.append", "ontology.replace_properties")
 _ILLEGAL_IRI_CHARS = ("<", ">", " ", "\t", "\n", "\r")
 
 
@@ -94,6 +95,9 @@ class JenaOntologyWriter:
     def __init__(
         self, *, base_url: str, dataset: str, timeout: float = 10.0,
         auth: Optional[tuple[str, str]] = None,
+        service_capabilities: Optional[Mapping[str, str]] = None,
+        capability_granted: Optional[Callable[[str, str], bool]] = None,
+        record_write: Optional[Callable[[WriteRecord], None]] = None,
     ) -> None:
         if not base_url.strip():
             raise ValueError("base_url is empty — a writer with nowhere to post is not a writer")
@@ -113,6 +117,18 @@ class JenaOntologyWriter:
                 "auth carries a blank username or password — omit auth (None) for an "
                 "unauthenticated Fuseki rather than binding it to nothing"
             )
+        caps = dict(service_capabilities or {})
+        for op, cap in caps.items():
+            if op not in _SERVICE_OPENABLE:
+                raise ValueError(
+                    f"service_capabilities key {op!r} is not one of {_SERVICE_OPENABLE} — "
+                    f"upsert cannot be opened to a service"
+                )
+            if not isinstance(cap, str) or not cap.strip():
+                raise ValueError(f"service_capabilities[{op!r}] is blank")
+        self._service_capabilities = caps
+        self._capability_granted = capability_granted
+        self._record_write = record_write
         self._update_url = f"{base_url.rstrip('/')}/{dataset}/update"
         self._timeout = timeout
         self._auth = httpx.BasicAuth(*auth) if auth is not None else None
@@ -146,6 +162,114 @@ class JenaOntologyWriter:
             f"INSERT DATA {{ GRAPH <{graph}> {{ {' '.join(triples)} }} }}"
         )
 
+        return self._post_update(sparql)
+
+    def append(
+        self, initiator: Initiator, *, graph: str, iri: str, triples: Sequence[str]
+    ) -> MeshWriteResult:
+        op = "ontology.append"
+        problem = self._check_input(op, graph, iri)
+        if problem is None and not triples:
+            problem = f"{op}: no triples supplied — nothing to insert"
+        if problem is not None:
+            return MeshWriteResult.refused(problem)
+        refused = self._admit(initiator, op, graph, iri)
+        if refused is not None:
+            return refused
+        sparql = f"INSERT DATA {{ GRAPH <{graph}> {{ {' '.join(triples)} }} }}"
+        return self._post_update(sparql)
+
+    def replace_properties(
+        self, initiator: Initiator, *, graph: str, iri: str,
+        predicates: Sequence[str], triples: Sequence[str],
+    ) -> MeshWriteResult:
+        op = "ontology.replace_properties"
+        problem = self._check_input(op, graph, iri)
+        if problem is None and not predicates:
+            problem = f"{op}: no predicates supplied — nothing to replace"
+        if problem is None:
+            for p in predicates:
+                bad = _reject_unsafe_iri_ref("predicate", p)
+                if bad is not None:
+                    problem = f"{op}: {bad}"
+                    break
+        if problem is None and not triples:
+            problem = f"{op}: no triples supplied — a replace with nothing to insert is a delete"
+        if problem is not None:
+            return MeshWriteResult.refused(problem)
+        refused = self._admit(initiator, op, graph, iri)
+        if refused is not None:
+            return refused
+        deletes = "".join(
+            f"DELETE WHERE {{ GRAPH <{graph}> {{ <{iri}> <{p}> ?mesh_o{n} }} }} ;\n"
+            for n, p in enumerate(predicates)
+        )
+        sparql = deletes + f"INSERT DATA {{ GRAPH <{graph}> {{ {' '.join(triples)} }} }}"
+        return self._post_update(sparql)
+
+    @staticmethod
+    def _check_input(op: str, graph: str, iri: str) -> str | None:
+        graph_problem = _reject_unsafe_iri_ref("graph", graph)
+        if graph_problem is not None:
+            return (
+                f"{op}: {graph_problem} — refusing an unscoped or malformed write rather than "
+                f"defaulting to Jena's default graph"
+            )
+        iri_problem = _reject_unsafe_iri_ref("iri", iri)
+        if iri_problem is not None:
+            return f"{op}: {iri_problem}"
+        return None
+
+    def _admit(
+        self, initiator: Initiator, op: str, graph: str, iri: str
+    ) -> MeshWriteResult | None:
+        """The identity rule for ``append`` and ``replace_properties``. ``None`` means admitted,
+        and the write has already been passed to the record sink; otherwise the refusal."""
+        capability: Optional[str] = None
+        if initiator.kind == "service":
+            capability = self._service_capabilities.get(op)
+            if capability is None:
+                return MeshWriteResult.refused(
+                    f"{op} refused for service {initiator.subject!r}: no capability is "
+                    f"configured for {op}"
+                )
+            if self._capability_granted is None:
+                return MeshWriteResult.refused(
+                    f"{op} refused for service {initiator.subject!r}: no decider is configured "
+                    f"to grant capability {capability!r}"
+                )
+            identity = initiator.authz_id or initiator.subject
+            try:
+                granted = self._capability_granted(identity, capability)
+            except Exception as exc:  # fail closed
+                return MeshWriteResult.refused(
+                    f"{op} refused for service {initiator.subject!r}: the decider raised "
+                    f"{type(exc).__name__} checking capability {capability!r}"
+                )
+            if not granted:
+                return MeshWriteResult.refused(
+                    f"{op} refused for service {initiator.subject!r}: capability "
+                    f"{capability!r} is not granted"
+                )
+            if self._record_write is None:
+                return MeshWriteResult.refused(
+                    f"{op} refused for service {initiator.subject!r}: no record sink is "
+                    f"configured, so capability {capability!r} cannot be recorded"
+                )
+        if self._record_write is not None:
+            try:
+                self._record_write(WriteRecord(
+                    subject=initiator.subject, kind=initiator.kind, operation=op,
+                    graph=graph, iri=iri, capability=capability,
+                ))
+            except Exception as exc:
+                return MeshWriteResult.refused(
+                    f"{op} refused: the record sink raised {type(exc).__name__}, and a write "
+                    f"is never made unrecorded"
+                )
+        return None
+
+    def _post_update(self, sparql: str) -> MeshWriteResult:
         try:
             response = httpx.post(
                 self._update_url, data={"update": sparql}, timeout=self._timeout,
