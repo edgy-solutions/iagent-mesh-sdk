@@ -202,6 +202,27 @@ class MeshGraphRemoteClient:
             {"initiator": initiator.model_dump(mode="json"), "iri": iri, "max_hops": max_hops},
         )
 
+    def ancestors_batch(
+        self, initiator: Initiator, iris: Sequence[str], *, max_hops: int
+    ) -> MeshResult:
+        return self._call(
+            "ancestors_batch",
+            {
+                "initiator": initiator.model_dump(mode="json"),
+                "iris": list(iris),
+                "max_hops": max_hops,
+            },
+        )
+
+    def not_offered(self, initiator: Initiator) -> MeshResult:
+        return self._call("not_offered", {"initiator": initiator.model_dump(mode="json")})
+
+    def labels_for(self, initiator: Initiator, uris: Sequence[str]) -> MeshResult:
+        return self._call(
+            "labels_for",
+            {"initiator": initiator.model_dump(mode="json"), "uris": list(uris)},
+        )
+
     def is_safety_critical(self, initiator: Initiator, *, mpn: str, domain: str) -> MeshResult:
         """Implemented here as an ordinary route, same mapping as every other method.
 
