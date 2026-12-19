@@ -1636,3 +1636,76 @@ The fixture is the implementer's own: a visible entity, a hidden one, a hub join
 absent uri, three name filters, two people, and a second label holding more readable entities
 than `RESULT_CAP`. The check refuses a fixture that cannot tell a
 gate from no gate before trusting it.
+
+Code-only reads that route code needs beyond these four are in section 11.
+
+
+## 11. Route reads: `MeshGraphRouteReads` (code-only, draft, not built)
+
+Ruled 2026-12-18 (gaps G1 to G6 of #29). A sibling of section 10's `MeshGraphExplore`, not a
+subclass. Route code calls these reads; they are **never in a model's tool catalogue**. The
+model-facing set stays the four operations of section 10, unchanged.
+
+The same three conditions hold for every method, with `graph.route.<op>` as the operation name:
+C1 gate before the answer is built (before ordering, before the cap, before a node is followed);
+C2 what was gated out is a `RedactionRecord`, never in-band; C3 `initiator.require_person` first,
+so a service is refused with `ServiceIdentityRefused` and a delegate with `DelegateIdentityRefused`.
+
+**Declarations**, set by the engine's owner, none defaulted by the SDK (an implementation lacking
+one is not a `MeshGraphRouteReads`):
+
+- `RESULT_CAP`: the most items in one page, and the largest `has_neighbours` batch (at least 1; the check needs 2).
+- `MATCH_PROPERTIES`: per label, the properties `find` may match on (G1 key lookup, G2 equality).
+- `ORDER_PROPERTIES`: per label, the properties `find` may order by (G4).
+- `CLOSURE_DEPTHS`: per relationship, the most hops `closure` walks, each at least 1 (G3). The caller never passes a depth.
+
+**Cursors (G5).** A cursor is opaque and bound to the initiator and to the exact query (the
+operation and every argument other than the cursor). A caller cannot construct, alter or reuse one
+for another person or another query: each raises `CursorRefused`, whose message names the
+operation. `None` means the first page; an empty string is refused. A cursor carries position,
+never permission: each page is gated when it is read, and a cursor never contains an identity the
+initiator may not read. `RoutePage(items, cap, cut_short_by, next_cursor)` carries a cursor if and
+only if it was cut short.
+
+`find(initiator, *, label, equals={}, order_by=None, descending=False, cursor=None)`: identities
+whose properties equal every pair in `equals` (declared properties only; anything else is a
+`ValueError`), ordered by `order_by` (declared only; ties by uri; entities lacking the property
+last), the gate before the ordering and the cap:
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| ``answered`` | at least one match passes the gate | exactly one ``RoutePage`` of ``EntityIdentity``, one per match that passed, up to the cap | none |
+| ``empty`` | no match passes the gate, whether nothing matched or every match was gated out | none | none |
+| ``failed`` | the store was asked and raised | none | required |
+| ``unreachable`` | the store could not be asked | none | required |
+
+`closure(initiator, *, from_identity, relationship, cursor=None)`: every node reachable along
+outgoing `relationship` edges within the declared depth, the gate at every node. A node that fails
+the gate is neither returned nor followed. Each node once, the start never a row, ordered by hops
+then uri, each with `hops` and `via`:
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| ``answered`` | the start passes the gate and at least one node is reached | exactly one ``RoutePage`` of ``ClosureStep``, one per node reached, up to the cap | none |
+| ``empty`` | the start is absent or gated out, or no neighbour passes the gate | none | none |
+| ``failed`` | the store was asked and raised | none | required |
+| ``unreachable`` | the store could not be asked | none | required |
+
+`has_neighbours(initiator, *, from_identities, relationship=None, to_label=None)`: one hop out, a
+batch of at most `RESULT_CAP` starts (empty or larger is a `ValueError`), each start gated, a
+neighbour counting only if it passes the gate:
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| ``answered`` | at least one start passes the gate | one ``NeighbourCheck`` per start that passed, in input order | none |
+| ``empty`` | no start passes the gate, whether absent or gated out | none | none |
+| ``failed`` | the store was asked and raised | none | required |
+| ``unreachable`` | the store could not be asked | none | required |
+
+Conformance: `check_graph_route_reads_contract(reads=..., fixture=RouteReadsFixture(...),
+read_audit=...)`. The fixture is the implementer's own: two people, a label with a visible and a
+hidden entity sharing a filter, a key filter, an undeclared property, an ordered crowd larger than
+`RESULT_CAP` with a hidden top entry, a relationship of declared depth 2 or more with a hidden
+node, a node reachable only through it and a node one hop past the depth, and a relationship with
+a readable start, a start whose only neighbour is hidden and a hidden start. Every failure is
+tagged `declarations`, `fixture`, `C1`, `C2`, `C3`, `G1` to `G6` or `caps`.

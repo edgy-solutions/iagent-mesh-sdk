@@ -219,3 +219,11 @@ guarantee from the implementation.
 - Whether `bff-orchestrator`'s ad-hoc Cypher reads (noted in the per-engine gap table) are also a
   `MeshGraphExplore` consumer or need their own path — out of scope for `neo4j_expert`'s
   conversion, named so it isn't lost.
+
+## 7. Route reads (G1–G6), ruled 2026-12-18
+
+The architect ruled #29 with gaps G1 to G6 closed on a code-only sibling Protocol,
+`MeshGraphRouteReads`: G3 depth declared per relationship, branches ending at gated nodes; G5 the
+cursor opaque and bound to the initiator; G6 each start gated; and a conformance defect per gap.
+#29's four model-facing operations stay as they are, and the sibling is never in a model's
+catalogue. See `iagent_mesh.interfaces.MeshGraphRouteReads` and `docs/interfaces.md` section 11.
