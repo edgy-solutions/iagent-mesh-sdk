@@ -686,6 +686,8 @@ def test_good_triple_shapes_pass(t):
     (f"<http://other> <http://x/p> \"v\" .", "wrong subject"),
     (f"<{I}> <http://x/p> \"v\" . <{I}> <http://x/p> \"w\" .", "not one statement"),
     (f"<{I}> ex:p \"v\" .", "not one statement"),
+    (f"<{I}> <http://x/p> \"a\\u0022 b\" .", "not one statement"),
+    (f"<{I}> <http://x/p> \"a\\U00000022 b\" .", "not one statement"),
 ])
 def test_bad_triple_shapes_are_refused_and_never_recorded(wire, t, why):
     seen = wire()

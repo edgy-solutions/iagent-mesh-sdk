@@ -78,7 +78,8 @@ def _reject_unsafe_iri_ref(label: str, value: str) -> str | None:
 
 
 _IRI = r'<[^<>"{}|^`\\\s]*>'
-_LIT = r'"(?:[^"\\\r\n]|\\.)*"'
+# A backslash escape is legitimate (`\"` among them) EXCEPT a quote spelled as a unicode escape.
+_LIT = r'"(?:[^"\\\r\n]|\\(?!u0022|U00000022).)*"'
 _LANG = r'@[A-Za-z]+(?:-[A-Za-z0-9]+)*'
 _STATEMENT = re.compile(
     rf'\s*(?P<s>{_IRI})\s*(?P<p>{_IRI}|a)\s*(?P<o>{_IRI}|{_LIT}(?:\^\^{_IRI}|{_LANG})?)\s*\.\s*'
