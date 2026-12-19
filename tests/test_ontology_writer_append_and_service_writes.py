@@ -656,3 +656,17 @@ def test_a_fourth_kind_is_refused_by_every_write_and_posts_nothing(wire):
     assert "robot" in r_append.detail and "ontology.append" in r_append.detail
     assert "robot" in r_replace.detail and "ontology.replace_properties" in r_replace.detail
     assert seen["n"] == 0 and recs == []
+
+
+@pytest.mark.parametrize("extra", ["http://x/p> } ; DROP ALL ; {", "http://x/p q"])
+def test_an_unused_predicate_entry_with_unsafe_characters_is_refused(wire, extra):
+    # No triple uses `extra`, so check_triple_shape never sees it; only the predicate IRI check
+    # stands between it and DELETE WHERE (gov J20, 2026-12-18).
+    seen = wire()
+    recs: list = []
+    w = _jena(record_write=recs.append)
+    r = w.replace_properties(
+        PERSON, graph="http://m/g", iri="http://m/i",
+        predicates=["http://m/p1", extra], triples=[T1])
+    assert r.outcome == "refused" and "predicate" in r.detail
+    assert seen["n"] == 0 and recs == []
