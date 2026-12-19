@@ -76,6 +76,7 @@ __all__ = [
     "Initiator",
     "ServiceIdentityRefused",
     "DelegateIdentityRefused",
+    "MESH_GRAPH_SERVICE_READS",
     "MeshGraph",
     "MeshOntology",
     "ResolveInstanceRequest",
@@ -286,6 +287,48 @@ class Initiator(BaseModel):
             f"person can be asked about."
         )
 
+    def require_person_or_service(self, operation: str) -> "Initiator":
+        """Admit a person or a service; refuse a delegate. THE SCHEMA-READ BOUNDARY, ruled
+        2026-12-18 by the architect.
+
+        It applies ONLY to schema reads whose answer does not depend on who asks: the
+        ``MeshGraph`` reads named in :data:`MESH_GRAPH_SERVICE_READS`. They read
+        ``OntologyClass`` nodes and the verb edges between them, never instance data. The
+        service-identity callers fill process-wide caches that every caller shares, so a person
+        argument there would be decorative.
+
+        It is NOT a write boundary. Writes stay :meth:`require_person_or_delegate`, which refuses
+        a service; every other read stays :meth:`require_person`.
+
+        A delegate is refused because it acts under its OWN grants. The ruling admits a service
+        only because a schema read is person-independent; that is no reason to let a delegate
+        in, whose grants govern what it may invoke and do not include a schema read.
+
+        An ALLOWLIST, as :meth:`require_person` is: an unknown kind (the ``Literal`` refuses one
+        today) is refused by construction, never admitted by a fall-through.
+        """
+        if self.kind in ("person", "service"):
+            return self
+        if self.kind == "delegate":
+            raise DelegateIdentityRefused(
+                f"{operation} is a schema read and received a delegate identity "
+                f"({self.subject!r}, acting for {self.on_behalf_of!r}). A delegate's own grants "
+                "govern what it may invoke; a schema read is not among them."
+            )
+        raise ServiceIdentityRefused(
+            f"{operation} received an identity of unknown kind {self.kind!r} "
+            f"({self.subject!r}); only a person or a service may make a schema read."
+        )
+
+
+#: The MeshGraph reads that admit a service identity: schema reads only, ruled 2026-12-18.
+#: Each answers from OntologyClass nodes and the verb edges between them, never from instance
+#: data, so the answer does not depend on who asks. Every other MeshGraph read is person-only.
+MESH_GRAPH_SERVICE_READS: tuple[str, ...] = (
+    "registry", "providers_for", "classes_with_a_verb", "ancestors",
+    "ancestors_batch", "not_offered", "labels_for",
+)
+
 
 # ── the three interfaces ─────────────────────────────────────────────────────────────────
 
@@ -299,6 +342,11 @@ class MeshGraph(Protocol):
     ``DERIVED_FROM``. A write half added "for symmetry" would mint a surface whose only caller
     does not exist, which is ``run_any_graph`` reasoning applied to shape rather than to
     arbitrariness.
+
+    **WHO MAY CALL, ruled 2026-12-18.** The seven schema reads named in
+    :data:`MESH_GRAPH_SERVICE_READS` call :meth:`Initiator.require_person_or_service`: a person
+    or a service may make them, a delegate is refused. Their answer does not depend on who
+    asks. Every other read here calls :meth:`Initiator.require_person`.
     """
 
     #: This interface answers one way, so its results carry no mode. Declared rather than
@@ -306,7 +354,11 @@ class MeshGraph(Protocol):
     MODES: tuple[str, ...] = ()
 
     def registry(self, initiator: Initiator) -> MeshResult:
-        """Which personas and domains are active."""
+        """Which personas and domains are active.
+
+        Admits a service identity and refuses a delegate
+        (:meth:`Initiator.require_person_or_service`).
+        """
 
     def providers_for(self, initiator: Initiator, verb: str) -> MeshResult:
         """Engines registered as providers of ``verb``.
@@ -315,6 +367,19 @@ class MeshGraph(Protocol):
         answer) and unknown. **``unreachable`` must never be cached** — one blip would silence
         enumeration for a whole TTL, which is how a failed lookup came to render as "no provider
         is registered".
+
+        Admits a service identity and refuses a delegate
+        (:meth:`Initiator.require_person_or_service`).
+
+        **ROW SHAPE:**
+
+        | field | meaning |
+        |---|---|
+        | ``endpoint_url`` | where the provider is called |
+        | ``provider`` | the registering engine |
+        | ``timeout_s`` | its declared timeout, or ``None`` |
+        | ``domains`` | the domains it is scoped to; empty means domain-agnostic |
+        | ``id_namespaces`` | the identifier namespaces it resolves, or ``None`` when it declared none. **Added 2026-12-18.** The instance-resolver discovery reads it |
         """
 
     def classes_with_a_verb(
@@ -326,6 +391,9 @@ class MeshGraph(Protocol):
         closed empties the candidate pool and takes routing down globally. That disposition is
         the CALLER'S and is written at the call site — this operation still reports ``failed``
         honestly. An exemption from the result type would hide the one decision worth showing.
+
+        Admits a service identity and refuses a delegate
+        (:meth:`Initiator.require_person_or_service`).
         """
 
     def data_assets_for(self, initiator: Initiator, iri: str) -> MeshResult:
@@ -380,9 +448,11 @@ class MeshGraph(Protocol):
         LEG 3 then judged dead by construction for a service identity) answered the row's shape,
         not the walk's reach — this ruling answers the reach.
 
-        No conformance arm exists yet for this method, or for any ``MeshGraph`` read — unlike
-        ``MeshGraphWriter``, this Protocol has none today. Widening the row shape does not open
-        one; that is a separate, larger undertaking this order does not ask for.
+        ``MeshGraph`` now has identity arms (:func:`iagent_mesh.conformance.check_offline` with
+        ``service_admitted``, and ``check_mesh_graph_service_read_reveals_no_instance``), but
+        still no arm for row shape or result content, for this method or any other read.
+        Widening the row shape does not open one; that is a separate, larger undertaking this
+        order does not ask for.
         """
 
     def ancestors(self, initiator: Initiator, iri: str, *, max_hops: int) -> MeshResult:
@@ -391,6 +461,49 @@ class MeshGraph(Protocol):
         REFUSES RATHER THAN DEGRADING: a failed ancestor walk silently narrows verb
         compatibility and returns classification to pre-ADR-0018 behaviour, and a degraded answer
         there is indistinguishable from a considered one.
+
+        Admits a service identity and refuses a delegate
+        (:meth:`Initiator.require_person_or_service`).
+        """
+
+    def ancestors_batch(
+        self, initiator: Initiator, iris: Sequence[str], *, max_hops: int
+    ) -> MeshResult:
+        """The ``subClassOf`` chain for many IRIs in one read.
+
+        Rows are ``{"iri": str, "chain": list[str]}``. ``chain`` is the class itself first, then
+        its ancestors up to ``max_hops``. An IRI that is not an ``OntologyClass`` yields no row;
+        it is never echoed back, so an instance IRI passed in is never revealed. An empty
+        ``iris`` is a ``ValueError`` raised before any read: a caller bug, not an empty answer.
+
+        REFUSES RATHER THAN DEGRADING, as :meth:`ancestors` does. Its caller is the ontology
+        service's ``_read_class_chains``, one query per response.
+
+        Admits a service identity and refuses a delegate
+        (:meth:`Initiator.require_person_or_service`).
+        """
+
+    def not_offered(self, initiator: Initiator) -> MeshResult:
+        """The verb IRIs registered with ``offered = false``. Rows are ``{"verb_iri": str}``.
+
+        ``empty`` means checked and nothing is withheld. ``failed`` or ``unreachable`` means
+        unread, and the caller then offers everything. That disposition belongs to the caller,
+        as with :meth:`classes_with_a_verb`. Its caller is ``ontology_service/not_offered.py``.
+
+        Admits a service identity and refuses a delegate
+        (:meth:`Initiator.require_person_or_service`).
+        """
+
+    def labels_for(self, initiator: Initiator, uris: Sequence[str]) -> MeshResult:
+        """Labels of ``OntologyClass`` nodes. Rows are ``{"uri": str, "label": str}``.
+
+        A URI that is not a class, or a class with no label, yields no row. It is never echoed
+        back, so an instance URI passed in is never revealed. An empty ``uris`` is a
+        ``ValueError`` raised before any read. Its caller is the ontology service's
+        input-declared label read.
+
+        Admits a service identity and refuses a delegate
+        (:meth:`Initiator.require_person_or_service`).
         """
 
     def is_safety_critical(self, initiator: Initiator, *, mpn: str, domain: str) -> MeshResult:
