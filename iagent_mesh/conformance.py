@@ -25,6 +25,7 @@ their store; it asserts that fixture discriminates before trusting it.
 
 from __future__ import annotations
 
+import base64
 import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
@@ -34,11 +35,17 @@ from .interfaces import (
     MESH_COLLECTION_META,
     CorruptCollectionMarker,
     EXPLORE_OPERATIONS,
+    ROUTE_READ_OPERATIONS,
+    ClosureStep,
+    CursorRefused,
     DelegateIdentityRefused,
     ExplorePage,
     Initiator,
     MeshGraphExplore,
+    MeshGraphRouteReads,
+    NeighbourCheck,
     RedactionRecord,
+    RoutePage,
     ServiceIdentityRefused,
     collection_marker,
     marker_predates_collection,
@@ -82,6 +89,8 @@ __all__ = [
     "check_provenance_sources_contract",
     "ExploreFixture",
     "check_graph_explore_contract",
+    "RouteReadsFixture",
+    "check_graph_route_reads_contract",
 ]
 
 
@@ -2379,6 +2388,452 @@ def check_graph_explore_contract(
         op_t: lambda who: explore.traverse(who, from_identity=f.hub_uri),
         op_f: lambda who: explore.fetch_content(who, identities=[f.visible_uri]),
         op_c: lambda who: explore.count_accessible(who, label=f.label),
+    }
+    for op, call in calls.items():
+        for who, refusal in ((service, ServiceIdentityRefused), (delegate, DelegateIdentityRefused)):
+            try:
+                got = call(who)
+            except refusal as e:
+                if op not in str(e):
+                    _fail(op, f"C3: the refusal of a {who.kind} must name the operation, got "
+                              f"{str(e)!r}")
+                continue
+            except Exception as e:  # noqa: BLE001
+                _fail(op, f"C3: a {who.kind} identity must be refused with "
+                          f"{refusal.__name__}, got {type(e).__name__}: {e}")
+            _fail(op, f"C3: a {who.kind} identity was served ({got.outcome!r}) instead of "
+                      f"refused with {refusal.__name__}. Reads are person-only, and the gate "
+                      f"input must be a person")
+
+
+# ── check_graph_route_reads_contract, DRAFT — MeshGraphRouteReads, code-only (G1–G6, 2026-12-18) ─
+# The same three conditions as the explore arm (C1, C2, C3) plus one tag per gap: G1 key lookup,
+# G2 equality on declared properties, G3 closure over a declared depth gated at every node, G4
+# order then cap, G5 an opaque cursor bound to the initiator and the query, G6 a batched
+# one-hop check with each start gated. "declarations", "fixture" and "caps" are the others. ───
+
+
+class RouteReadsFixture:
+    """What :func:`check_graph_route_reads_contract` needs from the implementer's own store.
+
+    Two people, ``reader`` and ``full_reader`` (``kind="person"``). ``full_reader`` may read
+    everything below; ``reader`` may not read what is called hidden. ``absent_uri`` names no
+    entity. The numbers below are measured against the implementation's own ``RESULT_CAP`` (at
+    least 2) and ``CLOSURE_DEPTHS``, so size the store after declaring them.
+
+    **find** (G1, G2, G4), all under ``find_label``:
+
+    - ``visible_uri`` (``reader`` may read) and ``hidden_uri`` (``reader`` may not);
+    - ``pair_equals``: an equality filter matching exactly those two, for ``full_reader``;
+      ``hidden_equals`` matches ``hidden_uri`` alone; ``empty_equals`` matches nothing;
+    - ``key_equals``: one declared key property whose value matches ``visible_uri`` alone (G1);
+    - ``undeclared_property``: a property name in neither ``MATCH_PROPERTIES[find_label]`` nor
+      ``ORDER_PROPERTIES[find_label]``;
+    - ``order_property``, declared in ``ORDER_PROPERTIES[find_label]``, and ``crowd_equals``: a
+      filter matching more entities ``reader`` may read than ``RESULT_CAP``, and at least one it
+      may not. ``crowd_order_desc`` lists the readable matches in descending ``order_property``
+      order (all values distinct); ``crowd_hidden_uri`` is a hidden match whose value is higher
+      than every readable one, so an implementation that cuts before it gates shows.
+
+    **closure** (G3): ``closure_relationship`` is declared in ``CLOSURE_DEPTHS`` with a depth ``d``
+    of at least 2; ``undeclared_relationship`` is not declared. From ``closure_start`` (both
+    people may read it): ``closure_expected`` maps each node ``reader`` reaches to ``(hops, via)``
+    and holds more entries than ``RESULT_CAP``; ``closure_hidden`` is a hop-1 node ``reader`` may
+    not read; ``closure_behind_hidden`` is a node ``reader`` may read, within ``d`` hops, reached
+    ONLY through ``closure_hidden``; ``closure_beyond_depth`` is a node ``reader`` may read, at
+    exactly ``d + 1`` hops along a readable path and not nearer.
+
+    **has_neighbours** (G6), over ``neighbour_relationship``: ``start_with_readable`` is readable
+    and has a readable neighbour; ``start_with_only_hidden`` is readable and its ONLY neighbour,
+    exactly one, is hidden; ``hidden_start`` is a start ``reader`` may not read that has a
+    readable neighbour.
+
+    The check refuses a fixture that cannot tell a gate from no gate, before it trusts it.
+    """
+
+    def __init__(
+        self,
+        *,
+        reader: Initiator,
+        full_reader: Initiator,
+        absent_uri: str,
+        find_label: str,
+        visible_uri: str,
+        hidden_uri: str,
+        pair_equals: Mapping[str, object],
+        hidden_equals: Mapping[str, object],
+        empty_equals: Mapping[str, object],
+        key_equals: Mapping[str, object],
+        undeclared_property: str,
+        order_property: str,
+        crowd_equals: Mapping[str, object],
+        crowd_order_desc: Sequence[str],
+        crowd_hidden_uri: str,
+        closure_relationship: str,
+        undeclared_relationship: str,
+        closure_start: str,
+        closure_expected: Mapping[str, tuple],
+        closure_hidden: str,
+        closure_behind_hidden: str,
+        closure_beyond_depth: str,
+        neighbour_relationship: str,
+        start_with_readable: str,
+        start_with_only_hidden: str,
+        hidden_start: str,
+    ) -> None:
+        if reader.kind != "person" or full_reader.kind != "person":
+            raise ValueError("reader and full_reader must both be people")
+        if reader.subject == full_reader.subject:
+            raise ValueError("reader and full_reader must be two different people")
+        self.reader = reader
+        self.full_reader = full_reader
+        self.absent_uri = absent_uri
+        self.find_label = find_label
+        self.visible_uri = visible_uri
+        self.hidden_uri = hidden_uri
+        self.pair_equals = pair_equals
+        self.hidden_equals = hidden_equals
+        self.empty_equals = empty_equals
+        self.key_equals = key_equals
+        self.undeclared_property = undeclared_property
+        self.order_property = order_property
+        self.crowd_equals = crowd_equals
+        self.crowd_order_desc = list(crowd_order_desc)
+        self.crowd_hidden_uri = crowd_hidden_uri
+        self.closure_relationship = closure_relationship
+        self.undeclared_relationship = undeclared_relationship
+        self.closure_start = closure_start
+        self.closure_expected = dict(closure_expected)
+        self.closure_hidden = closure_hidden
+        self.closure_behind_hidden = closure_behind_hidden
+        self.closure_beyond_depth = closure_beyond_depth
+        self.neighbour_relationship = neighbour_relationship
+        self.start_with_readable = start_with_readable
+        self.start_with_only_hidden = start_with_only_hidden
+        self.hidden_start = hidden_start
+
+
+#: A walk through cursors that has not ended after this many pages is a loop, not a long answer.
+_MAX_PAGES = 1000
+
+
+def check_graph_route_reads_contract(
+    *,
+    reads: MeshGraphRouteReads,
+    fixture: RouteReadsFixture,
+    read_audit: Callable[[], Sequence[RedactionRecord]],
+) -> None:
+    """Proves a :class:`~iagent_mesh.interfaces.MeshGraphRouteReads` keeps C1, C2 and C3 and
+    closes gaps G1-G6. ``read_audit`` returns every :class:`RedactionRecord` the implementation
+    has written so far, oldest first; the check reads what each call added.
+    """
+    f = fixture
+    op_find, op_closure, op_nb = ROUTE_READ_OPERATIONS
+    stem = "graph.route"
+
+    # ── declarations: set by the engine's owner, never defaulted ──────────────────────────
+    cap = getattr(reads, "RESULT_CAP", None)
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 2:
+        _fail(stem, f"declarations: the implementation must declare RESULT_CAP, an int of 2 or "
+                    f"more (this check's two-entity answers must not be cut short); got {cap!r}")
+    for name in ("MATCH_PROPERTIES", "ORDER_PROPERTIES", "CLOSURE_DEPTHS"):
+        if not isinstance(getattr(reads, name, None), Mapping):
+            _fail(stem, f"declarations: the implementation must declare {name}, a Mapping; got "
+                        f"{getattr(reads, name, None)!r}")
+    depths = reads.CLOSURE_DEPTHS
+    if any(not isinstance(d, int) or isinstance(d, bool) or d < 1 for d in depths.values()):
+        _fail(stem, f"declarations: every CLOSURE_DEPTHS value must be an int of 1 or more; got "
+                    f"{dict(depths)!r}")
+
+    def page(op: str, result: MeshResult) -> Optional[RoutePage]:
+        if result.outcome != "answered":
+            return None
+        if len(result.rows) != 1 or not isinstance(result.rows[0], RoutePage):
+            _fail(op, f"caps: an answered read must carry exactly one RoutePage row, got "
+                      f"{result.rows!r}")
+        if result.rows[0].cap != cap:
+            _fail(op, f"caps: the page says its cap is {result.rows[0].cap} but the "
+                      f"implementation declares RESULT_CAP={cap}")
+        return result.rows[0]
+
+    def audited(call):
+        before = len(read_audit())
+        result = call()
+        return result, list(read_audit())[before:]
+
+    def follow(op: str, call, first: Optional[MeshResult] = None) -> list:
+        """Every page of one read, following ``next_cursor`` until a page has none."""
+        pages: list = []
+        cursor = None
+        for n in range(_MAX_PAGES):
+            if n == 0 and first is not None:
+                result = first
+            else:
+                try:
+                    result = call(cursor)
+                except CursorRefused as e:
+                    _fail(op, f"G5: the implementation refused a cursor it issued, presented "
+                              f"back by the person it was issued to: {e}")
+            p = page(op, result)
+            if p is None:
+                if n == 0:
+                    return pages
+                _fail(op, f"G5: a cursor the implementation issued answered "
+                          f"{result.outcome!r} when presented back by its own initiator")
+            pages.append(p)
+            if p.cut_short_by > 0 and p.next_cursor is None:
+                _fail(op, "G5: a page cut short carries no cursor to the rest")
+            if p.next_cursor is None:
+                return pages
+            cursor = p.next_cursor
+        _fail(op, f"G5: the last page still carries a cursor after {_MAX_PAGES} pages")
+
+    def uris_of(pages: list) -> list:
+        return [i.uri for p in pages for i in p.items]
+
+    def must_raise(op: str, exc: type, why: str, call) -> Exception:
+        """``call`` must raise ``exc``, and its message must name ``op``."""
+        raised: Optional[Exception] = None
+        try:
+            call()
+        except Exception as e:  # noqa: BLE001
+            raised = e
+        if not isinstance(raised, exc):
+            _fail(op, f"{why}; got "
+                      f"{'no exception' if raised is None else f'{type(raised).__name__}: {raised}'}")
+        return raised
+
+    def find(who: Initiator, **kw) -> MeshResult:
+        return reads.find(who, label=f.find_label, **kw)
+
+    def crowd(who: Initiator, cursor=None, descending=True) -> MeshResult:
+        return find(who, equals=f.crowd_equals, order_by=f.order_property,
+                    descending=descending, cursor=cursor)
+
+    def closure(who: Initiator, cursor=None, start=None, relationship=None) -> MeshResult:
+        return reads.closure(who, from_identity=start or f.closure_start,
+                             relationship=relationship or f.closure_relationship, cursor=cursor)
+
+    def neighbours(who: Initiator, starts: Sequence[str]) -> MeshResult:
+        return reads.has_neighbours(who, from_identities=starts,
+                                    relationship=f.neighbour_relationship)
+
+    # ── fixture first: full_reader must see what reader may not, or nothing below proves a gate ─
+    pair_full = page(op_find, find(f.full_reader, equals=f.pair_equals))
+    if pair_full is None or {i.uri for i in pair_full.items} != {f.visible_uri, f.hidden_uri}:
+        _fail(op_find, "fixture: full_reader's find(pair_equals) must return exactly visible_uri "
+                       "and hidden_uri, or the check cannot tell a gate from no gate")
+    hidden_full = page(op_find, find(f.full_reader, equals=f.hidden_equals))
+    if hidden_full is None or {i.uri for i in hidden_full.items} != {f.hidden_uri}:
+        _fail(op_find, "fixture: hidden_equals must match hidden_uri alone")
+    crowd_full = page(op_find, crowd(f.full_reader))
+    if crowd_full is None or crowd_full.items[0].uri != f.crowd_hidden_uri:
+        _fail(op_find, "fixture: full_reader's crowd_equals, ordered descending by "
+                       "order_property, must start with crowd_hidden_uri, which must carry the "
+                       "highest value, or the check cannot tell a cut before the gate from one "
+                       "after it")
+    depth = depths.get(f.closure_relationship)
+    if not isinstance(depth, int) or depth < 2:
+        _fail(op_closure, "fixture: closure_relationship must be declared in CLOSURE_DEPTHS with "
+                          f"a depth of at least 2; got {depth!r}")
+    closure_full = set(uris_of(follow(op_closure, lambda c: closure(f.full_reader, c))))
+    if not {f.closure_hidden, f.closure_behind_hidden} <= closure_full:
+        _fail(op_closure, "fixture: full_reader's closure must contain closure_hidden and "
+                          "closure_behind_hidden, or the check cannot tell a walk that stops at a "
+                          "gated node from one that goes through it")
+    if f.closure_beyond_depth in closure_full:
+        _fail(op_closure, "fixture: closure_beyond_depth must lie beyond the declared depth, so "
+                          "not in full_reader's closure")
+    if len(f.closure_expected) <= cap:
+        _fail(op_closure, f"fixture: closure_expected must hold more than RESULT_CAP ({cap}) "
+                          f"entries, so the closure takes more than one page")
+    if len(f.crowd_order_desc) <= cap:
+        _fail(op_find, f"fixture: crowd_order_desc must hold more than RESULT_CAP ({cap}) "
+                       f"entities, so the crowd takes more than one page")
+    nb_full = neighbours(f.full_reader, [f.start_with_only_hidden, f.hidden_start])
+    if sorted(r.uri for r in nb_full.rows if getattr(r, "has_neighbour", False)) != sorted(
+            [f.start_with_only_hidden, f.hidden_start]):
+        _fail(op_nb, "fixture: full_reader's has_neighbours must answer true for both "
+                     "start_with_only_hidden and hidden_start")
+
+    # ── G2 with C1 and C2: equality, gated before the answer, audited ─────────────────────
+    pair_r, pair_audit = audited(lambda: find(f.reader, equals=f.pair_equals))
+    pair_uris = {i.uri for p in [page(op_find, pair_r)] if p for i in p.items}
+    if f.hidden_uri in pair_uris:
+        _fail(op_find, "C1: reader found hidden_uri by equality. An identity was returned "
+                       "without the need-to-know gate")
+    if f.visible_uri not in pair_uris:
+        _fail(op_find, "C1: reader did not find visible_uri, which it may read. A gate that "
+                       "refuses everything proves nothing")
+    if pair_uris != {f.visible_uri}:
+        _fail(op_find, f"C1: reader's find(pair_equals) must return visible_uri alone, got "
+                       f"{sorted(pair_uris)}")
+    if sum(r.redacted_count for r in pair_audit) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op_find for r in pair_audit
+    ):
+        _fail(op_find, f"C2: one hidden match was gated out, so the audit must hold redaction "
+                       f"records for {op_find} and reader's subject totalling 1, got "
+                       f"{pair_audit!r}")
+    if pair_r.detail is not None:
+        _fail(op_find, f"C2: an answered find carries detail {pair_r.detail!r}")
+    hidden_only = find(f.reader, equals=f.hidden_equals)
+    nothing = find(f.reader, equals=f.empty_equals)
+    if hidden_only.outcome != "empty" or hidden_only.model_dump() != nothing.model_dump():
+        _fail(op_find, f"C1: a query whose only match is hidden returned {hidden_only!r}, and one "
+                       f"that matches nothing returned {nothing!r}. They must be the same, or "
+                       f"the answer tells the reader that a hidden entity exists")
+
+    # ── G1: a lookup by a declared key property ────────────────────────────────────────
+    key_page = page(op_find, find(f.reader, equals=f.key_equals))
+    if key_page is None or [i.uri for i in key_page.items] != [f.visible_uri]:
+        _fail(op_find, "G1: a lookup by a declared key must return that entity alone, got "
+                       f"{None if key_page is None else [i.uri for i in key_page.items]}")
+
+    # ── G2 / G4: only declared properties; anything else is a ValueError ───────────────
+    must_raise(op_find, ValueError,
+               "G2: a caller can match on a property the implementation did not declare; "
+               "find must raise ValueError",
+               lambda: find(f.reader, equals={f.undeclared_property: "x"}))
+    must_raise(op_find, ValueError,
+               "G4: a caller can order by a property the implementation did not declare; "
+               "find must raise ValueError",
+               lambda: find(f.reader, order_by=f.undeclared_property))
+
+    # ── G4 order then cap, G5 paging, and the cap counted over what passed the gate ──────
+    pages = follow(op_find, lambda c: crowd(f.reader, c))
+    want = f.crowd_order_desc
+    if not pages or [i.uri for i in pages[0].items] != want[:cap]:
+        got = [] if not pages else [i.uri for i in pages[0].items]
+        _fail(op_find, "G4: the gate must run before ordering and the cap; the first page is "
+                       f"{got}, expected {want[:cap]}" if len(got) < cap else
+                       f"G4: order; the first page is {got}, expected {want[:cap]}")
+    if pages[0].cut_short_by != len(want) - cap:
+        _fail(op_find, f"caps: the page holds {cap} of {len(want)} readable matches, so "
+                       f"cut_short_by must be {len(want) - cap}, got {pages[0].cut_short_by}. "
+                       + ("C2: it counts an entity the reader may not see"
+                          if pages[0].cut_short_by > len(want) - cap
+                          else "A result cut short must say so, and by how much"))
+    if uris_of(pages) != want:
+        _fail(op_find, f"G5: pages overlap or skip; following the cursors gave {uris_of(pages)}, "
+                       f"expected {want}")
+    asc = page(op_find, crowd(f.reader, descending=False))
+    if asc is None or [i.uri for i in asc.items] != list(reversed(want))[:cap]:
+        _fail(op_find, "G4: order; ascending must reverse the order, and descending was ignored "
+                       "or ascending is not its mirror")
+
+    # ── G5: a cursor is bound to the person and the query, altered or empty is refused, and
+    #    it carries no identity the reader may not read ──────────────────────────────────
+    c = pages[0].next_cursor
+    refusals = [
+        must_raise(op_find, CursorRefused,
+                   "G5: a cursor issued to one person was served to another",
+                   lambda: crowd(f.full_reader, c)),
+        must_raise(op_find, CursorRefused,
+                   "G5: a cursor was reused on another query (the same person, descending "
+                   "flipped)",
+                   lambda: crowd(f.reader, c, descending=False)),
+    ]
+    mid = len(c) // 2
+    altered = c[:mid] + ("B" if c[mid] == "A" else "A") + c[mid + 1:]
+    refusals.append(must_raise(op_find, CursorRefused, "G5: an altered cursor was served",
+                               lambda: crowd(f.reader, altered)))
+    refusals.append(must_raise(op_find, CursorRefused,
+                               "G5: an empty cursor is not 'no cursor'; it was served",
+                               lambda: crowd(f.reader, "")))
+    seen = [c]
+    try:
+        seen.append(base64.urlsafe_b64decode(c + "=" * (-len(c) % 4)).decode("utf-8", "ignore"))
+    except Exception:  # noqa: BLE001
+        pass
+    if any(h in text for text in seen for h in (f.crowd_hidden_uri, f.hidden_uri, f.closure_hidden)):
+        _fail(op_find, "G5: a cursor carries an identity the reader may not read")
+    if any(op_find not in str(e) for e in refusals):
+        _fail(op_find, "G5: the refusal of a cursor must name the operation")
+
+    # ── G3: closure over a declared depth, gated at every node ──────────────────────────
+    first, closure_audit = audited(lambda: closure(f.reader))
+    cpages = follow(op_closure, lambda cur: closure(f.reader, cur), first=first)
+    steps = [i for p in cpages for i in p.items]
+    if any(not isinstance(i, ClosureStep) for i in steps):
+        _fail(op_closure, "G3: a closure's rows must be ClosureStep, with hops and via")
+    got_steps = {i.uri: (i.hops, i.via) for i in steps}
+    if f.closure_hidden in got_steps:
+        _fail(op_closure, "C1: reader's closure holds closure_hidden, a node it may not read")
+    if f.closure_behind_hidden in got_steps:
+        _fail(op_closure, "G3: a branch continued past a node the reader may not read")
+    if f.closure_beyond_depth in got_steps:
+        _fail(op_closure, "G3: walked beyond the declared depth")
+    if f.closure_start in got_steps:
+        _fail(op_closure, "G3: the start is not a step")
+    if len(got_steps) != len(steps):
+        _fail(op_closure, "G3: a node was returned more than once")
+    if got_steps != f.closure_expected:
+        _fail(op_closure, f"G3: hops/via; reader's closure is {got_steps}, expected "
+                          f"{f.closure_expected}")
+    if [(i.hops, i.uri) for i in steps] != sorted((i.hops, i.uri) for i in steps):
+        _fail(op_closure, "G3: order; steps must come by hops, then uri")
+    if not closure_audit or any(
+        r.subject != f.reader.subject or r.operation != op_closure for r in closure_audit
+    ):
+        _fail(op_closure, f"C2: the gated-out nodes must be audit records for {op_closure} and "
+                          f"reader's subject, at least one in all, got {closure_audit!r}")
+    if first.detail is not None:
+        _fail(op_closure, f"C2: an answered closure carries detail {first.detail!r}")
+    from_hidden = closure(f.reader, start=f.closure_hidden)
+    from_absent = closure(f.reader, start=f.absent_uri)
+    if from_hidden.outcome != "empty" or from_hidden.model_dump() != from_absent.model_dump():
+        _fail(op_closure, "G3: a hidden start was walked, or answered unlike an absent one (C1)")
+    must_raise(op_closure, ValueError,
+               "G3: a relationship with no declared depth was walked; closure must raise "
+               "ValueError",
+               lambda: closure(f.reader, relationship=f.undeclared_relationship))
+    closure_refusal = must_raise(
+        op_closure, CursorRefused,
+        "G5: a closure cursor issued to one person was served to another",
+        lambda: closure(f.full_reader, cpages[0].next_cursor))
+    if op_closure not in str(closure_refusal):
+        _fail(op_closure, "G5: the refusal of a cursor must name the operation")
+
+    # ── G6: a batched one-hop check, each start gated ────────────────────────────────────
+    batch = [f.start_with_readable, f.start_with_only_hidden, f.hidden_start, f.absent_uri]
+    nb_r, nb_audit = audited(lambda: neighbours(f.reader, batch))
+    rows = list(nb_r.rows) if nb_r.outcome == "answered" else []
+    if any(not isinstance(r, NeighbourCheck) for r in rows):
+        _fail(op_nb, "G6: rows must be NeighbourCheck, one per start that passed the gate")
+    if any(r.uri == f.hidden_start for r in rows):
+        _fail(op_nb, "G6: a hidden start was answered")
+    if any(r.uri == f.absent_uri for r in rows):
+        _fail(op_nb, "G6: an absent start was answered")
+    if any(r.uri == f.start_with_only_hidden and r.has_neighbour for r in rows):
+        _fail(op_nb, "G6: a hidden neighbour was counted")
+    if rows != [NeighbourCheck(uri=f.start_with_readable, has_neighbour=True),
+                NeighbourCheck(uri=f.start_with_only_hidden, has_neighbour=False)]:
+        _fail(op_nb, f"G6: the rows must be one check per start that passed, in input order, "
+                     f"got {rows!r}")
+    if sum(r.redacted_count for r in nb_audit) != 2 or any(
+        r.subject != f.reader.subject or r.operation != op_nb for r in nb_audit
+    ):
+        _fail(op_nb, f"C2: a hidden start and a hidden neighbour were gated out; expected audit "
+                     f"totalling 2 for {op_nb}, got {nb_audit!r}")
+    nb_hidden = neighbours(f.reader, [f.hidden_start])
+    nb_absent = neighbours(f.reader, [f.absent_uri])
+    if nb_hidden.outcome != "empty" or nb_hidden.model_dump() != nb_absent.model_dump():
+        _fail(op_nb, "G6: a hidden start must look exactly like an absent one")
+    must_raise(op_nb, ValueError,
+               "G6/caps: a batch larger than RESULT_CAP was accepted; has_neighbours must "
+               "raise ValueError",
+               lambda: neighbours(f.reader, [f"{f.absent_uri}-{i}" for i in range(cap + 1)]))
+    must_raise(op_nb, ValueError, "G6: an empty batch was accepted; has_neighbours must raise "
+                                  "ValueError", lambda: neighbours(f.reader, []))
+
+    # ── C3: the person's identity; a service or a delegate is refused, never served ───────
+    service = Initiator(subject=f"{f.full_reader.subject}-service", kind="service")
+    delegate = Initiator(subject=f"{f.full_reader.subject}-delegate", kind="delegate",
+                         on_behalf_of=f.full_reader.subject)
+    calls = {
+        op_find: lambda who: find(who),
+        op_closure: lambda who: closure(who),
+        op_nb: lambda who: reads.has_neighbours(who, from_identities=[f.start_with_readable]),
     }
     for op, call in calls.items():
         for who, refusal in ((service, ServiceIdentityRefused), (delegate, DelegateIdentityRefused)):
