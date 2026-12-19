@@ -262,6 +262,15 @@ class JenaOntologyWriter:
     ) -> MeshWriteResult | None:
         """The identity rule for ``append`` and ``replace_properties``. ``None`` means admitted,
         and the write has already been passed to the record sink; otherwise the refusal."""
+        # An ALLOWLIST, as in ``Initiator.require_person``: person and delegate are admitted by
+        # name, a service only through the capability path, and any other kind (one a later
+        # release adds, or one built with ``model_construct``) is refused, never admitted by
+        # default. gov, 2026-12-18.
+        if initiator.kind not in ("person", "delegate", "service"):
+            return MeshWriteResult.refused(
+                f"{op} refused for initiator {initiator.subject!r}: kind {initiator.kind!r} is "
+                f"not person, delegate or service"
+            )
         capability: Optional[str] = None
         if initiator.kind == "service":
             capability = self._service_capabilities.get(op)

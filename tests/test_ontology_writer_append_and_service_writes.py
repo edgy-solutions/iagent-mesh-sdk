@@ -635,3 +635,24 @@ def test_upsert_does_not_apply_the_shape_rule(wire):
     assert _jena().upsert(PERSON, graph="http://m/g", iri=I,
                           triples=["<http://other> <http://x/p> <http://x/o> ."]).outcome == "written"
     assert seen["n"] == 1
+
+
+# ── the identity rule is an allowlist (gov, 2026-12-18) ──────────────────────────────────
+
+def test_a_fourth_kind_is_refused_by_every_write_and_posts_nothing(wire):
+    seen = wire()
+    recs: list = []
+    robot = Initiator.model_construct(subject="x", kind="robot")
+    w = _jena(
+        service_capabilities={"ontology.append": CAP, "ontology.replace_properties": CAP},
+        capability_granted=lambda i, c: True, record_write=recs.append,
+    )
+    kw = dict(graph="http://m/g", iri="http://m/i")
+    r_append = w.append(robot, triples=[T1], **kw)
+    r_replace = w.replace_properties(robot, predicates=["http://m/p1"], triples=[T1], **kw)
+    r_upsert = w.upsert(robot, triples=[T1], **kw)  # control: already refused
+    for r in (r_append, r_replace, r_upsert):
+        assert r.outcome == "refused"
+    assert "robot" in r_append.detail and "ontology.append" in r_append.detail
+    assert "robot" in r_replace.detail and "ontology.replace_properties" in r_replace.detail
+    assert seen["n"] == 0 and recs == []
