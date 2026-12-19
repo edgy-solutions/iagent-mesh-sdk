@@ -246,6 +246,28 @@ class TruncatedOnFull(FakeCatalogue):
         return "truncated"
 
 
+class DenyAll(FakeCatalogue):
+    """Answers nobody: every read is `empty` for every initiator."""
+
+    def _visible(self, initiator, subjects):
+        return False
+
+
+class AbsentIsFailed(FakeCatalogue):
+    """Tells absent from unentitled by failing the absent read; everything else is correct."""
+
+    def _nothing(self, hidden):
+        return MeshResult.empty() if hidden else MeshResult.failed("no such thing")
+
+
+class EmptyWhenNothingWasCut(FakeCatalogue):
+    """Answers the over-cap read correctly but returns `empty` for the under-cap read."""
+
+    def _finish(self, op, initiator, items, limit=None):
+        result = super()._finish(op, initiator, items, limit)
+        return MeshResult.empty() if result.mode == "complete" else result
+
+
 class AdmitsService(FakeCatalogue):
     def _gate(self, initiator, op):
         if initiator.kind != "service":
@@ -269,6 +291,18 @@ class AdmitsDelegate(FakeCatalogue):
     (AdmitsDelegate, run_identity, "admitted a DELEGATE"),
 ])
 def test_each_defect_is_caught_by_its_arm(defect, arm, match):
+    with pytest.raises(ConformanceFailure, match=match):
+        arm(defect())
+
+
+@pytest.mark.parametrize("defect,arm,match", [
+    (DenyAll, run_entitlement, "an initiator entitled to what the fixture holds got"),
+    (AbsentIsFailed, run_entitlement, "never held produced"),
+    (DenyAll, run_lineage, "the fixture holds an edge between two asked URNs and got"),
+    (DenyAll, run_truncation, "built to exceed its cap got"),
+    (EmptyWhenNothingWasCut, run_truncation, "built to fit under its cap got"),
+], ids=["1598", "1615", "1645", "1674", "1684"])
+def test_an_implementation_that_answers_nobody_or_fails_an_absent_read_is_caught(defect, arm, match):
     with pytest.raises(ConformanceFailure, match=match):
         arm(defect())
 
