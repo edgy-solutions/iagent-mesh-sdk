@@ -769,6 +769,101 @@ prospective — it depends on the dag-tools fixture pin, the sandbox digest
 roll, and the `mesh_demo_customers` grant-row mismatch the fin packets
 describe, none of which this section's publication changes.
 
+### `MeshCatalogue` — named reads over the data catalogue, added 2026-12-18
+
+Architect ruling, 2026-12-18: "Catalogue: MeshCatalogue for the 5, declared exceptions for the 3."
+The five are the data reads of invincible-agent's Engine D wrapper
+(`agent_fleet/datahub_wrapper/main.py`). The wrapper becomes the DataHub implementation, and its
+callers use `MeshCatalogueRemoteClient` (`iagent_mesh/catalogue.py`). Converting the wrapper is that
+repo's work. Every URN is opaque: carried and compared, never parsed.
+
+| operation | returns |
+| --- | --- |
+| `resolve_instance(initiator, identifier, *, query="")` | `CatalogueInstance` rows: instances an identifier-shaped token may name (was `/resolve_instance`) |
+| `lineage_edges(initiator, urns)` | `LineageEdge` rows: direct edges between the given URNs only (was `/lineage_edges`) |
+| `lineage_by_platform(initiator, urn, *, platforms=())` | `LineageNode` rows: upstream nodes of `urn`, optionally only on `platforms` (was `/lineage_by_platform`) |
+| `search(initiator, text, *, limit=10)` | `CatalogueAsset` rows, at most `limit` (1 to 100, else `ValueError`) (was `/query_metadata`) |
+| `tools_for(initiator, class_uri)` | `CatalogueTool` rows: registered tools serving an ontology class (was `/find_tools`) |
+
+The rules, each an obligation on the implementation:
+
+- **Identity.** Every method takes `initiator` first and calls `Initiator.require_person`, the rule
+  the other read Protocols use. A service raises `ServiceIdentityRefused`, a delegate raises
+  `DelegateIdentityRefused`.
+- **Entitlement collapses into `outcome="empty"`.** An unentitled read is indistinguishable from "no
+  such thing". The implementation decides entitlement from the initiator. The Protocol takes no
+  grant argument, and in particular no caller-asserted `entitled_domains`: a caller that names its
+  own grants has turned the gate into a suggestion.
+- **Lineage reveals nothing.** `lineage_edges` returns only edges whose both ends are in `urns`. A
+  URN the caller did not send never appears.
+- **Modes.** `MODES = ("complete", "truncated")`. On `answered`, `mode` is one of them; on `empty`,
+  `failed` and `unreachable` it is None. `"truncated"` means the substrate held more than was
+  returned (the search hit `limit`, a resolve page came back full, a lineage walk hit its cap).
+  `lineage_edges` and `tools_for` may always answer `"complete"`.
+
+Each method's outcomes:
+
+`resolve_instance`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more instances matched | one or more, each a :class:`CatalogueInstance` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`lineage_edges`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more edges between the given URNs exist | one or more, each a :class:`LineageEdge` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`lineage_by_platform`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more upstream nodes were found | one or more, each a :class:`LineageNode` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`search`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more assets matched | one or more, each a :class:`CatalogueAsset` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`tools_for`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more tools serve the class | one or more, each a :class:`CatalogueTool` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`MeshCatalogueRemoteClient(base_url, client)` satisfies the Protocol over HTTP. It enforces the
+identity rule locally first, so a refused identity never reaches the wire, then POSTs
+`{"initiator": ..., <the method's own arguments by name>}` to `{base_url}/catalogue/<method>` and
+reads the body as a `MeshResult` of the row type. A 502, 503 or 504 is `unreachable`; any other
+non-200 is `failed`; a transport error is `unreachable`; an invalid body is `failed`. The client
+also fails an `answered` result whose `mode` is not in `MODES`, a `lineage_edges` edge naming a URN
+that was not sent, and a `search` that returns more rows than `limit`.
+
+**Why `/catalogue/` is a new prefix.** The wrapper can serve it beside its old routes while callers
+migrate, and a route still answering the old shape cannot be mistaken for one that answers a
+`MeshResult`.
+
+Conformance: `check_mesh_catalogue_entitlement_contract` (run once per method),
+`check_mesh_catalogue_lineage_edges_contract`, `check_mesh_catalogue_truncation_contract` and
+`check_mesh_catalogue_identity_contract`.
+
 ---
 
 ## 4a. The write half
@@ -1537,6 +1632,7 @@ was deployed.
 from iagent_mesh.interfaces import (
     Initiator, ServiceIdentityRefused, DelegateIdentityRefused,
     MeshGraph, MeshOntology, MeshVectors, MeshArtifacts, MeshData, DataRef,
+    MeshCatalogue,
     ResolveInstanceRequest,
     MESH_COLLECTION_META, CollectionMarker, CorruptCollectionMarker,
     collection_marker, read_collection_marker, marker_predates_collection,
@@ -1553,6 +1649,12 @@ from iagent_mesh.conformance import (
     check_mesh_artifacts_list_by_kind_contract, check_system_of_record_query_contract,
     check_system_of_record_query_independence_contract,
     check_mesh_data_entitlement_contract, check_mesh_data_size_gate_contract,
+    check_mesh_catalogue_entitlement_contract, check_mesh_catalogue_lineage_edges_contract,
+    check_mesh_catalogue_truncation_contract, check_mesh_catalogue_identity_contract,
+)
+from iagent_mesh.catalogue import (
+    CatalogueInstance, LineageEdge, LineageNode, CatalogueAsset, CatalogueTool,
+    MeshCatalogueRemoteClient,
 )
 from iagent_mesh.models import MethodBlock, MethodInput, ToolOutput
 

@@ -6,6 +6,14 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased — no version assigned
+
+### Added
+- `MeshCatalogue`, the Protocol for the five data reads of Engine D's DataHub wrapper: `resolve_instance`, `lineage_edges`, `lineage_by_platform`, `search` and `tools_for`. It takes no grant argument, an unentitled read is `empty`, and `lineage_edges` returns only edges between the URNs it was given. Per the architect's ruling of 2026-12-18.
+- `CatalogueInstance`, `LineageEdge`, `LineageNode`, `CatalogueAsset` and `CatalogueTool`, the row models `MeshCatalogue` returns, exported from the package root.
+- `MeshCatalogueRemoteClient`, which reads a `MeshCatalogue` over HTTP at `{base_url}/catalogue/<method>`, refuses a service or delegate before anything is sent, and fails a result that reveals a URN that was not asked for or exceeds `limit`.
+- `check_mesh_catalogue_entitlement_contract`, `check_mesh_catalogue_lineage_edges_contract`, `check_mesh_catalogue_truncation_contract` and `check_mesh_catalogue_identity_contract`, the conformance arms for `MeshCatalogue`, exported from the package root.
+
 ## 0.9.33 — released 2026-12-18
 
 ### Added
