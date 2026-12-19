@@ -55,8 +55,17 @@ Only the first is checkable offline. The second needs a real write and lives in 
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import MappingProxyType
-from typing import Literal, Mapping, Optional, Protocol, Sequence, Union, runtime_checkable
+from typing import (
+    Literal,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    Union,
+    runtime_checkable,
+)
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -89,6 +98,7 @@ __all__ = [
     "EdgeIdentityFilter",
     "MeshGraphWriter",
     "MeshVectorsWriter",
+    "PayloadValue",
     "MeshOntologyWriter",
     "EntityIdentity",
     "EntityContent",
@@ -951,7 +961,13 @@ class MeshVectors(Protocol):
         | ``answered`` | the collection exists | exactly one acknowledgement row, ``{"collection": <name>, "present": True}`` | none |
         | ``empty`` | the store was asked, and there is no such collection | none | none |
         | ``failed`` | the store was asked and raised | none | required |
-        | ``unreachable`` | the store could not be asked | none | required |
+        | ``unreachable`` | the store could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+        **AMENDED IN 0.9.32, ARCHITECT RULING 2026-12-15.** A gateway in front of the store (a
+        proxy or load balancer) that answers 502, 503 or 504 has not reached the store, so the
+        read is ``unreachable``: the remedy is the deployment's, not the query's. Only those three
+        statuses move; every other row is unchanged.
+        :class:`~iagent_mesh.writers.jena.JenaOntologyWriter` already drew the line here.
         """
 
     def fields(self, initiator: Initiator, *, collection: str) -> MeshResult:
@@ -980,7 +996,7 @@ class MeshVectors(Protocol):
         | ``empty`` | the collection exists and declares no properties | none | none |
         | ``failed`` | there is no such collection | none | required, and it names the collection |
         | ``failed`` | the store was asked and raised | none | required |
-        | ``unreachable`` | the store could not be asked | none | required |
+        | ``unreachable`` | the store could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
 
         **AN ABSENT COLLECTION IS ``failed``, NOT ``empty``.** ``empty`` is a successful answer
         about a collection that is there. A collection that is not there has no properties to
@@ -992,6 +1008,12 @@ class MeshVectors(Protocol):
         **CORRECTED IN 0.9.31.** 0.9.30 promised ``answered`` with no rows for a collection that
         declares none, which :class:`MeshResult` refuses, and it did not say what an absent
         collection returns.
+
+        **AMENDED IN 0.9.32, ARCHITECT RULING 2026-12-15.** A gateway in front of the store (a
+        proxy or load balancer) that answers 502, 503 or 504 has not reached the store, so the
+        read is ``unreachable``: the remedy is the deployment's, not the query's. Only those three
+        statuses move; every other row is unchanged.
+        :class:`~iagent_mesh.writers.jena.JenaOntologyWriter` already drew the line here.
         """
 
     def store_answers(self) -> MeshResult:
@@ -1651,6 +1673,12 @@ class MeshGraphWriter(Protocol):
         """
 
 
+#: The value types a vectors payload carries: a string, a boolean, a timezone-aware datetime, or
+#: a sequence of strings (a list is accepted and reads back as the same strings; a bare str is a
+#: string, never a sequence). Anything else is refused.
+PayloadValue = Union[str, bool, datetime, tuple[str, ...]]
+
+
 @runtime_checkable
 class MeshVectorsWriter(Protocol):
     """Upsert and relocate within a declared collection. **THE EMBEDDING CONTRACT IS SYMMETRIC
@@ -1687,6 +1715,29 @@ class MeshVectorsWriter(Protocol):
     `_node` suffix on the graph writer's trio exists to tell those three apart from
     `write_edge`/`has_edges`/`delete_edges` on the SAME Protocol, a problem this Protocol does
     not have.
+
+    **Amended 2026-12-14: ``write_with_payload``, and how an id becomes a key.** This Protocol has
+    shipped in tagged releases since 0.9.5, so carrying properties is a new method rather than a
+    new keyword on ``write``. A keyword would let an implementation without it pass ``isinstance``
+    and then raise ``TypeError`` at the call.
+
+    ``id`` is the caller's name for the object. When ``id`` is already a key the store accepts
+    unchanged (for a store keyed by UUID, a UUID in canonical lower-case form), the writer stores
+    the object under exactly that key. Otherwise the writer derives the key from ``(collection,
+    id)`` by a rule it documents and never changes. ``write``, ``write_with_payload``,
+    ``relocate``, ``delete`` and ``has`` all turn an id into a key the same way. A collection that
+    already holds rows written under another derivation keeps its keys when the caller passes each
+    row's existing key as ``id``.
+
+    **Amended 2026-12-16: embed reuse.** With each object it embeds, the writer stores an *embed key*
+    computed from everything that feeds the embedding: the text, the embedder's identity (its model,
+    the model's version and the dimension), and any prefix or instruction the writer adds. Each
+    implementation documents what its key covers. When ``write`` or ``write_with_payload`` finds the
+    object at that id already holding a vector stored under an equal embed key, it reuses that vector
+    and does not call the embedder; otherwise it embeds. A reused vector is ``written``, even when the
+    embedder is down. ``relocate`` removes the stored embed key, because the vector no longer comes
+    from the embedder, and ``written_without_vector`` stores none. The embed key is one of the
+    writer's own properties, so a payload carrying its name is refused.
     """
 
     def write(
@@ -1707,6 +1758,40 @@ class MeshVectorsWriter(Protocol):
         vector, which is the sixty-seven-day silent-BM25 defect replayed at write time. Passing
         ``vector_required=False`` is the caller saying, at this call, that a vectorless write is
         acceptable; the writer must never decide that on its own.
+
+        ``write`` is ``write_with_payload`` with an empty payload: a ``write`` after a
+        ``write_with_payload`` leaves the object with no payload.
+        """
+
+    def write_with_payload(
+        self,
+        initiator: Initiator,
+        *,
+        collection: str,
+        id: str,
+        text: str,
+        payload: Mapping[str, PayloadValue],
+        domains: Sequence[str] = (),
+        vector_required: bool = True,
+    ) -> MeshWriteResult:
+        """Upsert one object as ``write`` does, and store ``payload`` with it. The embedding (embed
+        reuse included), the meaning of ``vector_required`` and the identity gate are the same as
+        ``write``'s.
+
+        Each write replaces the whole object. After it, the object holds exactly this write's
+        payload plus what the writer sets itself. A key an earlier write carried and this one
+        omits is gone. A caller that omits a key on purpose, meaning "not declared", must not find
+        an older value still there.
+
+        Refused before the store is touched, with a detail naming the key:
+
+        - a key the writer sets itself (its text, domains or id property, or anything else it
+          stamps; each implementation names its own and documents them);
+        - a value that is not a :data:`PayloadValue` (an int, float, mapping, None, or a datetime
+          without a timezone).
+
+        ``written_without_vector`` (only through ``vector_required=False``) stores the payload
+        too.
         """
 
     def relocate(

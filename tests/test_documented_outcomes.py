@@ -184,3 +184,15 @@ def test_fields_tells_an_absent_collection_from_one_with_no_properties():
     absent = _build(by_when["there is no such collection"])
     assert (bare.outcome, absent.outcome) == ("empty", "failed")
     assert bare.answered_ok and not absent.answered_ok
+
+
+@pytest.mark.parametrize("read", ["MeshVectors.fields", "MeshVectors.collection_present"])
+def test_a_gateway_502_503_or_504_is_unreachable_not_failed(read):
+    """The architect's ruling of 2026-12-15, in 0.9.32: a gateway that answers 502, 503 or 504
+    has not reached the store. The docs carry the same rows; the test above holds them equal."""
+    by_outcome: dict[str, list[str]] = {}
+    for r in TABLED[read]:
+        by_outcome.setdefault(r["outcome"].strip("`"), []).append(r["when"])
+    statuses = re.compile(r"\b502, 503 or 504\b")
+    assert [w for w in by_outcome["unreachable"] if statuses.search(w)], read
+    assert not [w for w in by_outcome["failed"] if statuses.search(w)], read

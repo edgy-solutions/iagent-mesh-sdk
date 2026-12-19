@@ -26,7 +26,8 @@ their store; it asserts that fixture discriminates before trusting it.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from datetime import datetime, timezone
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from .ingest import ArtifactRevision
 from .interfaces import (
@@ -68,6 +69,9 @@ __all__ = [
     "check_artifact_revision_chain_contract",
     "check_refresh_spec_pull_contract",
     "check_vectors_writer_has_contract",
+    "check_vectors_writer_payload_contract",
+    "check_vectors_writer_key_contract",
+    "check_vectors_writer_embed_reuse_contract",
     "check_mesh_artifacts_entitlement_contract",
     "check_mesh_artifacts_list_by_kind_contract",
     "check_mesh_data_entitlement_contract",
@@ -1007,6 +1011,369 @@ def check_vectors_writer_has_contract(
         _fail(op, f"a (collection, id) the fixture never wrote produced {absent.outcome!r}, not "
                   f"'empty'. A check that answers regardless of what was actually written cannot "
                   f"prove presence OR absence")
+
+
+# ── the payload and key arms, added 2026-12-14 ──
+
+
+def _norm_payload(p: Optional[Mapping[str, object]]) -> Optional[dict]:
+    """A stored payload as a plain dict with every list or tuple value turned into a tuple."""
+    if p is None:
+        return None
+    return {k: tuple(v) if isinstance(v, (list, tuple)) else v for k, v in p.items()}
+
+
+def check_vectors_writer_payload_contract(
+    *,
+    writer: Any,
+    writer_with_failing_embedder: Any,
+    initiator: Any,
+    collection: str,
+    id: str,
+    text: str,
+    reserved_key: str,
+    stored_payload: Callable[[str, str], Optional[Mapping[str, object]]],
+) -> None:
+    """The ``MeshVectorsWriter.write_with_payload`` contract: the payload is stored as written,
+    each write replaces the whole object, a refusal leaves the store as it was, and a plain
+    ``write`` leaves no payload.
+
+    ``stored_payload(collection, id)`` is the fixture's own introspection: the payload as stored
+    for that object, excluding the writer's own properties, or ``None`` when no object exists. It
+    returns each value as its ``PayloadValue`` type (a datetime as a ``datetime``, not the store's
+    string form); a list or a tuple of strings compares equal.
+    ``writer_with_failing_embedder`` is a writer over the SAME store whose Embedder always fails.
+    ``reserved_key`` is a key the writer sets itself.
+    """
+    op = "vectors.write_with_payload"
+    op_plain = "vectors.write"
+
+    def stored() -> Optional[dict]:
+        return _norm_payload(stored_payload(collection, id))
+
+    def call(w: Any, payload: Mapping[str, object], **kw: Any) -> MeshWriteResult:
+        kw.setdefault("text", text)
+        return w.write_with_payload(
+            initiator, collection=collection, id=id, payload=payload, **kw
+        )
+
+    # ── 1: a payload of every supported type is stored as written ──
+    p1 = {
+        "name": "first",
+        "flag": True,
+        "when": datetime(2026, 12, 14, 9, 30, tzinfo=timezone.utc),
+        "names": ("a", "b"),
+        "dropped": "only in the first write",
+    }
+    r = call(writer, p1)
+    if not r.applied:
+        _fail(op, f"the first write did not apply: outcome={r.outcome!r} detail={r.detail!r}")
+    after1 = stored()
+    if after1 is None:
+        _fail(op, "no object stored after the first write")
+    if after1 != p1:
+        _fail(op, f"the payload was not stored as written: got {after1!r} expected {p1!r}")
+
+    # ── 2: a second write replaces the whole object ──
+    p2 = {k: v for k, v in p1.items() if k != "dropped"}
+    p2["flag"] = False
+    p2["names"] = ["a", "b", "c"]
+    r = call(writer, p2)
+    if not r.applied:
+        _fail(op, f"the second write did not apply: outcome={r.outcome!r} detail={r.detail!r}")
+    after2 = stored()
+    assert_fixture_discriminates(f"{op} stored payload after write 1 vs write 2", after1, after2)
+    if after2 is not None and "dropped" in after2:
+        _fail(op, "a key the second write left out is still there: the writer merged the "
+                  "payload into the old object. Each write must replace the whole object, so an "
+                  "omitted key is not found with an older value")
+    expected2 = _norm_payload(p2)
+    if after2 != expected2:
+        _fail(op, f"the second write did not replace the payload: got {after2!r} "
+                  f"expected {expected2!r}")
+
+    def refused_untouched(key: str, payload: Mapping[str, object], what: str) -> None:
+        res = call(writer, payload)
+        if res.outcome != "refused":
+            _fail(op, f"{what} produced outcome={res.outcome!r}, not 'refused'")
+        if key not in (res.detail or ""):
+            _fail(op, f"the refusal of {what} did not name the key {key!r}: "
+                      f"detail={res.detail!r}. A refusal must name the key")
+        if stored() != expected2:
+            _fail(op, f"the refusal of {what} touched the store: got {stored()!r} "
+                      f"expected {expected2!r}")
+
+    # ── 3: a key the writer sets itself ──
+    refused_untouched(reserved_key, {reserved_key: "x"}, f"the writer's own key {reserved_key!r}")
+
+    # ── 4: values outside PayloadValue ──
+    bad = [
+        {"count": 1},
+        {"ratio": 1.5},
+        {"nested": {"a": "b"}},
+        {"missing": None},
+        {"naive": datetime(2026, 12, 14, 9, 30)},
+        {"mixed": ("a", 1)},
+    ]
+    for payload in bad:
+        ((key, value),) = payload.items()
+        refused_untouched(key, payload, f"key {key!r} holding a {type(value).__name__}")
+
+    # ── 5: a failing embedder ──
+    # Text no earlier write embedded, so a reusing writer has nothing to reuse here.
+    fresh = f"{text} (unembedded)"
+    r = call(writer_with_failing_embedder, p1, text=fresh)
+    if r.outcome != "refused":
+        _fail(op, f"a failing embedder with vector_required at its default produced "
+                  f"outcome={r.outcome!r}, not 'refused'")
+    if stored() != expected2:
+        _fail(op, "the refusal on a failed embed touched the store")
+    r = call(writer_with_failing_embedder, p1, text=fresh, vector_required=False)
+    if r.outcome != "written_without_vector":
+        _fail(op, f"vector_required=False with a failing embedder produced "
+                  f"outcome={r.outcome!r}, not 'written_without_vector'")
+    if stored() != p1:
+        _fail(op, f"a write without a vector dropped or changed the payload: got {stored()!r} "
+                  f"expected {p1!r}. written_without_vector stores the payload too")
+
+    # ── 6: a plain write leaves no payload ──
+    r = writer.write(initiator, collection=collection, id=id, text=text)
+    if not r.applied:
+        _fail(op_plain, f"the plain write did not apply: outcome={r.outcome!r} "
+                        f"detail={r.detail!r}")
+    after6 = stored()
+    if after6 != {}:
+        _fail(op_plain, f"a plain write left {after6!r}, not an empty payload. A plain write is "
+                        f"write_with_payload with an empty payload, so old keys must be gone")
+
+
+def check_vectors_writer_key_contract(
+    *,
+    writer: Any,
+    initiator: Any,
+    collection: str,
+    text: str,
+    key_shaped_id: str,
+    natural_id: str,
+    vector: Sequence[float],
+    stored_keys: Callable[[str], Collection[str]],
+) -> None:
+    """How an id becomes a key: an id the store accepts as a key is stored under exactly that
+    key; any other id is derived to one key, the same way by every method.
+
+    ``key_shaped_id`` is an id the store accepts unchanged as a key. ``natural_id`` is one it
+    cannot. ``vector`` is at the writer's declared dimension. ``stored_keys(collection)`` is the
+    fixture's introspection of every object key in the collection.
+    """
+    op = "vectors.key"
+
+    if key_shaped_id == natural_id:
+        _fail(op, "fixture error: key_shaped_id and natural_id are the same, so this arm cannot "
+                  "tell a derived key from a verbatim one")
+
+    def keys() -> set:
+        return set(stored_keys(collection))
+
+    def need(opname: str, res: MeshWriteResult, what: str) -> None:
+        if not res.applied:
+            _fail(opname, f"{what} did not apply: outcome={res.outcome!r} detail={res.detail!r}")
+
+    # ── 1: a key-shaped id is stored verbatim ──
+    before = keys()
+    if key_shaped_id in before:
+        _fail(op, f"fixture error: {key_shaped_id!r} is already stored before the first write, so "
+                  f"this arm cannot tell whether the write stored it verbatim")
+    need("vectors.write", writer.write(initiator, collection=collection, id=key_shaped_id,
+                                       text=text), "the write of the key-shaped id")
+    if key_shaped_id not in keys():
+        _fail(op, f"the id {key_shaped_id!r} is already a key, but the writer did not store it "
+                  f"under that key. A collection written under another derivation would get "
+                  f"duplicates. New keys: {sorted(keys() - before)!r}")
+
+    # ── 2: a natural id is derived to one key, the same one every time ──
+    before = keys()
+    need("vectors.write", writer.write(initiator, collection=collection, id=natural_id,
+                                       text=text), "the write of the natural id")
+    new = keys() - before
+    if len(new) != 1:
+        _fail(op, f"writing the natural id {natural_id!r} added {len(new)} keys, not exactly one: "
+                  f"{sorted(new)!r}")
+    (k,) = new
+    before = keys()
+    need("vectors.write_with_payload",
+         writer.write_with_payload(initiator, collection=collection, id=natural_id, text=text,
+                                   payload={"name": "again"}),
+         "the second write of the natural id")
+    extra = keys() - before
+    if extra:
+        _fail(op, f"writing the same id again added keys {sorted(extra)!r}. The same key must be "
+                  f"used: write and write_with_payload, or two writes, turned one id into two keys")
+
+    # ── 3: relocate moves the object it names ──
+    for i in (key_shaped_id, natural_id):
+        before = keys()
+        need("vectors.relocate", writer.relocate(initiator, collection=collection, id=i,
+                                                 vector=vector), f"relocate of {i!r}")
+        extra = keys() - before
+        if extra:
+            _fail("vectors.relocate", f"relocate of {i!r} added keys {sorted(extra)!r}. It must "
+                                      f"find the key write used, not create a new object")
+
+    # ── 4: has finds both ──
+    for i in (key_shaped_id, natural_id):
+        res = writer.has(initiator, collection=collection, id=i)
+        if res.outcome != "answered":
+            _fail("vectors.has", f"has of {i!r} produced {res.outcome!r}, not 'answered'. has "
+                                 f"must turn the id into the key write used")
+
+    # ── 5: delete removes both ──
+    for i in (key_shaped_id, natural_id):
+        need("vectors.delete", writer.delete(initiator, collection=collection, id=i),
+             f"delete of {i!r}")
+    left = keys()
+    for gone in (key_shaped_id, k):
+        if gone in left:
+            _fail("vectors.delete", f"the key {gone!r} is still stored after delete. delete must "
+                                    f"turn the id into the key write used")
+    for i in (key_shaped_id, natural_id):
+        res = writer.has(initiator, collection=collection, id=i)
+        if res.outcome != "empty":
+            _fail("vectors.has", f"has of {i!r} after delete produced {res.outcome!r}, not "
+                                 f"'empty'")
+
+
+def check_vectors_writer_embed_reuse_contract(
+    *,
+    writer: Any,
+    writer_with_other_embedder: Any,
+    writer_with_failing_embedder: Any,
+    initiator: Any,
+    collection: str,
+    id: str,
+    text: str,
+    changed_text: str,
+    vector: Sequence[float],
+    embed_calls: Callable[[], int],
+    other_embed_calls: Callable[[], int],
+    failing_embed_calls: Callable[[], int],
+    stored_vector: Callable[[str, str], Optional[Sequence[float]]],
+) -> None:
+    """Embed reuse: a write whose embed key equals the stored one reuses the stored vector and
+    does not call the embedder; a write whose text, embedder or vector origin differs embeds.
+
+    All three writers share one store. ``writer_with_other_embedder``'s embedder has a different
+    identity (another model or version) and the same dimension. ``writer_with_failing_embedder``'s
+    embedder has the SAME identity as ``writer``'s, but every call raises. ``embed_calls()``
+    returns how many times ``writer``'s embedder has been called so far, a failing call included;
+    ``other_embed_calls()`` does the same for the other writer, and ``failing_embed_calls()`` for the
+    failing writer. ``embed_calls`` and ``other_embed_calls`` must be separate counters;
+    ``failing_embed_calls`` may share ``embed_calls``'s counter when the two writers share one
+    embedder identity. ``vector`` has the writer's dimension; it is used for
+    ``relocate``. ``id`` must not exist before the first write, and ``text`` must differ from
+    ``changed_text``. If the other embedder's identity equals the writer's, step 5 reports a defect
+    that is the fixture's. ``stored_vector(collection, id)`` reads the vector the store holds for
+    ``id``, or None. A reused vector is compared only with an earlier read of the same store, never
+    with the embedder's output, so a store's own rounding cannot fail the arm.
+    """
+    op = "MeshVectorsWriter.embed reuse"
+
+    if text == changed_text:
+        _fail(op, "fixture error: text and changed_text are the same, so this arm cannot tell "
+                  "a changed text from an unchanged one")
+    pre = writer.has(initiator, collection=collection, id=id)
+    if pre.outcome != "empty":
+        _fail(op, f"fixture error: {id!r} already exists before the first write "
+                  f"(has produced {pre.outcome!r}), so this arm cannot tell what the first "
+                  f"write embedded")
+
+    def held() -> Optional[list]:
+        v = stored_vector(collection, id)
+        return None if v is None else [float(x) for x in v]
+
+    def kept(label: str, before: Optional[list]) -> None:
+        if before is None or held() != before:
+            _fail(op, f"{label}: the write reused the stored vector but did not keep it (the "
+                      f"store now holds {'no vector' if held() is None else 'another vector'})")
+
+    def step(label: str, w: Any, counter: Callable[[], int], expect_outcome: str,
+             expect_delta: Optional[int], why: str, *, plain: bool = False,
+             use_text: Optional[str] = None, payload: Optional[Mapping[str, object]] = None,
+             **kw: Any) -> int:
+        """Run one write; fail unless the outcome and the change in `counter` are as expected.
+        Returns the change in `counter`."""
+        before = counter()
+        t = text if use_text is None else use_text
+        if plain:
+            res = w.write(initiator, collection=collection, id=id, text=t, **kw)
+        else:
+            res = w.write_with_payload(initiator, collection=collection, id=id, text=t,
+                                       payload=payload if payload is not None else {}, **kw)
+        delta = counter() - before
+        if res.outcome != expect_outcome:
+            _fail(op, f"{label}: outcome={res.outcome!r} detail={res.detail!r}, expected "
+                      f"{expect_outcome!r}")
+        if expect_delta is not None and delta != expect_delta:
+            _fail(op, f"{label}: {why} (the embedder was called {delta} time(s), expected "
+                      f"{expect_delta})")
+        return delta
+
+    # ── 1: the first write embeds ──
+    step("step 1, the first write of an id", writer, embed_calls, "written", 1,
+         "the first write of an id did not call the embedder", payload={"state": "registered"})
+    first = held()
+    if first is None:
+        _fail(op, "step 1, the first write of an id: written, but the store holds no vector")
+
+    # ── 2: nothing that feeds the embedding changed, only the payload ──
+    step("step 2, a payload-only change", writer, embed_calls, "written", 0,
+         "embedded again though nothing that feeds the embedding changed",
+         payload={"state": "complete"})
+    kept("step 2, a payload-only change", first)
+
+    # ── 3: a plain write of the same text ──
+    step("step 3, a plain write of the same text", writer, embed_calls, "written", 0,
+         "a plain write embedded again though nothing that feeds the embedding changed",
+         plain=True)
+    kept("step 3, a plain write of the same text", first)
+
+    # ── 4: the text changed ──
+    step("step 4, a changed text", writer, embed_calls, "written", 1,
+         "reused a stored vector though the text changed", use_text=changed_text,
+         payload={"state": "registered"})
+
+    # ── 5: another embedder's identity ──
+    mine = embed_calls()
+    step("step 5, the same text through another embedder", writer_with_other_embedder,
+         other_embed_calls, "written", 1, "reused a vector made by another embedder",
+         use_text=changed_text)
+    if embed_calls() != mine:
+        _fail(op, "fixture error: in step 5 a write through the other writer moved "
+                  "embed_calls. The fixture's counters are not separate")
+    # ── 6: back to the first embedder, whose vector was replaced in step 5 ──
+    step("step 6, the first embedder after another embedder wrote", writer, embed_calls,
+         "written", 1, "reused a vector made by another embedder", use_text=changed_text)
+
+    # ── 7: relocate removes the embed key ──
+    res = writer.relocate(initiator, collection=collection, id=id, vector=vector)
+    if res.outcome != "written":
+        _fail(op, f"step 7, relocate: outcome={res.outcome!r} detail={res.detail!r}, expected "
+                  f"'written'")
+    step("step 7, a write after relocate", writer, embed_calls, "written", 1,
+         "reused a relocated vector as if the embedder had made it", use_text=changed_text)
+
+    # ── 8: a vectorless write stores no embed key ──
+    step("step 8, a vectorless write", writer_with_failing_embedder, embed_calls,
+         "written_without_vector", None, "", vector_required=False)
+    step("step 8, a write after a vectorless write", writer, embed_calls, "written", 1,
+         "reused a vector that was never stored")
+    embedded = held()
+
+    # ── 9: reuse with the embedder down ──
+    step("step 9, a reuse with the embedder down", writer_with_failing_embedder,
+         failing_embed_calls, "written", 0,
+         "a write that needed no embedding called the embedder",
+         payload={"state": "complete"})
+    kept("step 9, a reuse with the embedder down", embedded)
 
 
 # ── check_mesh_artifacts_entitlement_contract, added 2026-10-07 — opens v0.9.9 scope for the new
