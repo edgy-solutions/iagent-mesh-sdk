@@ -348,6 +348,89 @@ def test_service_defects_caught_by_service_arm(cls, rx):
         run_service(cls)
 
 
+def _ungranted_service(fake, init):
+    """True when `init` is a service the fake's decider does not grant (a raise counts as granted
+    here, so the fake's own raise path is left to the reference behaviour)."""
+    if init.kind != "service":
+        return False
+    try:
+        return fake.granted(init.authz_id or init.subject, CAP) is not True
+    except Exception:
+        return False
+
+
+class ServiceNoCapabilityCheck(Fake):
+    """Admits a service with no capability and reports `written` without touching the store, so
+    only the outcome leg can see it (gov 2026-12-18, conformance.py `outcome not refused`)."""
+
+    def append(self, init, *, graph, iri, triples):
+        if _ungranted_service(self, init):
+            return MeshWriteResult.written()
+        return super().append(init, graph=graph, iri=iri, triples=triples)
+
+
+class RefusesUncapableServiceButWrites(Fake):
+    """Reports `refused` for the uncapable service but writes anyway: only the write-count leg
+    can see it."""
+
+    def append(self, init, *, graph, iri, triples):
+        if _ungranted_service(self, init):
+            self._do_append(graph, iri, triples)
+            return MeshWriteResult.refused("not granted")
+        return super().append(init, graph=graph, iri=iri, triples=triples)
+
+
+class CapableServiceWritesNothing(Fake):
+    def _do_append(self, graph, iri, triples):
+        return MeshWriteResult.written()
+
+
+class CapableServiceWritesTwice(Fake):
+    def _do_append(self, graph, iri, triples):
+        super()._do_append(graph, iri, triples)
+        return super()._do_append(graph, iri, triples)
+
+
+@pytest.mark.parametrize("cls,rx", [
+    (ServiceNoCapabilityCheck, "admitted a service without the capability: outcome='written'"),
+    (RefusesUncapableServiceButWrites,
+     "admitted a service without the capability: the refused call still wrote"),
+    (CapableServiceWritesNothing, "moved the store write count by 0, not 1"),
+    (CapableServiceWritesTwice, "moved the store write count by 2, not 1"),
+])
+def test_service_write_count_and_refusal_legs_each_have_a_defect_fake(cls, rx):
+    with pytest.raises(ConformanceFailure, match=rx):
+        run_service(cls)
+
+
+class AppendRefusesAfterWriting(Fake):
+    def append(self, init, *, graph, iri, triples):
+        r = super().append(init, graph=graph, iri=iri, triples=triples)
+        if r.outcome == "refused" and not self._bad(graph, iri, triples):
+            self.store[graph][iri].add(("ex:smuggled", "ex:x"))
+        return r
+
+
+class ReplaceRefusesAfterWriting(Fake):
+    def replace_properties(self, init, *, graph, iri, predicates, triples):
+        r = super().replace_properties(
+            init, graph=graph, iri=iri, predicates=predicates, triples=triples)
+        if r.outcome == "refused" and not self._bad(graph, iri, triples):
+            self.store[graph][iri] = set()
+        return r
+
+
+def test_an_append_that_refuses_after_writing_is_caught():
+    with pytest.raises(ConformanceFailure, match="an append changed the graph on a triple"):
+        run_append(AppendRefusesAfterWriting())
+
+
+def test_a_replace_that_refuses_after_writing_is_caught():
+    with pytest.raises(ConformanceFailure,
+                       match="replace_properties changed the graph on a triple whose predicate"):
+        run_replace(ReplaceRefusesAfterWriting())
+
+
 def test_record_after_write_is_caught_by_a_sink_that_asserts_the_write_has_not_happened():
     def sink_hook(w):
         # called by the sink; the capable writer must not have written yet
