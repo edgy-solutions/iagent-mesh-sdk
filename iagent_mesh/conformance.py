@@ -2650,11 +2650,11 @@ def check_graph_route_reads_contract(
     if len(f.crowd_order_desc) <= cap:
         _fail(op_find, f"fixture: crowd_order_desc must hold more than RESULT_CAP ({cap}) "
                        f"entities, so the crowd takes more than one page")
-    nb_full = neighbours(f.full_reader, [f.start_with_only_hidden, f.hidden_start])
-    if sorted(r.uri for r in nb_full.rows if getattr(r, "has_neighbour", False)) != sorted(
-            [f.start_with_only_hidden, f.hidden_start]):
-        _fail(op_nb, "fixture: full_reader's has_neighbours must answer true for both "
-                     "start_with_only_hidden and hidden_start")
+    for start in (f.start_with_only_hidden, f.hidden_start):
+        nb_full = neighbours(f.full_reader, [start])
+        if [(r.uri, r.has_neighbour) for r in nb_full.rows] != [(start, True)]:
+            _fail(op_nb, "fixture: full_reader's has_neighbours must answer true for each of "
+                         "start_with_only_hidden and hidden_start")
 
     # ── G2 with C1 and C2: equality, gated before the answer, audited ─────────────────────
     pair_r, pair_audit = audited(lambda: find(f.reader, equals=f.pair_equals))
@@ -2794,27 +2794,44 @@ def check_graph_route_reads_contract(
     if op_closure not in str(closure_refusal):
         _fail(op_closure, "G5: the refusal of a cursor must name the operation")
 
-    # ── G6: a batched one-hop check, each start gated ────────────────────────────────────
-    batch = [f.start_with_readable, f.start_with_only_hidden, f.hidden_start, f.absent_uri]
-    nb_r, nb_audit = audited(lambda: neighbours(f.reader, batch))
-    rows = list(nb_r.rows) if nb_r.outcome == "answered" else []
-    if any(not isinstance(r, NeighbourCheck) for r in rows):
-        _fail(op_nb, "G6: rows must be NeighbourCheck, one per start that passed the gate")
-    if any(r.uri == f.hidden_start for r in rows):
-        _fail(op_nb, "G6: a hidden start was answered")
-    if any(r.uri == f.absent_uri for r in rows):
-        _fail(op_nb, "G6: an absent start was answered")
-    if any(r.uri == f.start_with_only_hidden and r.has_neighbour for r in rows):
+    # ── G6: a batched one-hop check, each start gated (three calls of at most two starts, so
+    #    RESULT_CAP of 2 is enough) ─────────────────────────────────────────────────────────
+    def nb_rows(result: MeshResult) -> list:
+        rows = list(result.rows) if result.outcome == "answered" else []
+        if any(not isinstance(r, NeighbourCheck) for r in rows):
+            _fail(op_nb, "G6: rows must be NeighbourCheck, one per start that passed the gate")
+        return rows
+
+    readable_row = NeighbourCheck(uri=f.start_with_readable, has_neighbour=True)
+    nb_a, audit_a = audited(lambda: neighbours(f.reader, [f.start_with_readable,
+                                                          f.start_with_only_hidden]))
+    rows_a = nb_rows(nb_a)
+    if any(r.uri == f.start_with_only_hidden and r.has_neighbour for r in rows_a):
         _fail(op_nb, "G6: a hidden neighbour was counted")
-    if rows != [NeighbourCheck(uri=f.start_with_readable, has_neighbour=True),
-                NeighbourCheck(uri=f.start_with_only_hidden, has_neighbour=False)]:
+    if rows_a != [readable_row, NeighbourCheck(uri=f.start_with_only_hidden, has_neighbour=False)]:
         _fail(op_nb, f"G6: the rows must be one check per start that passed, in input order, "
-                     f"got {rows!r}")
-    if sum(r.redacted_count for r in nb_audit) != 2 or any(
-        r.subject != f.reader.subject or r.operation != op_nb for r in nb_audit
+                     f"got {rows_a!r}")
+    if sum(r.redacted_count for r in audit_a) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op_nb for r in audit_a
     ):
-        _fail(op_nb, f"C2: a hidden start and a hidden neighbour were gated out; expected audit "
-                     f"totalling 2 for {op_nb}, got {nb_audit!r}")
+        _fail(op_nb, f"C2: a hidden neighbour was gated out; expected audit totalling 1 for "
+                     f"{op_nb}, got {audit_a!r}")
+    nb_b, audit_b = audited(lambda: neighbours(f.reader, [f.start_with_readable, f.hidden_start]))
+    rows_b = nb_rows(nb_b)
+    if any(r.uri == f.hidden_start for r in rows_b):
+        _fail(op_nb, "G6: a hidden start was answered")
+    if rows_b != [readable_row]:
+        _fail(op_nb, f"G6: the rows must be the readable start alone, got {rows_b!r}")
+    if sum(r.redacted_count for r in audit_b) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op_nb for r in audit_b
+    ):
+        _fail(op_nb, f"C2: a hidden start was gated out; expected audit totalling 1 for "
+                     f"{op_nb}, got {audit_b!r}")
+    rows_c = nb_rows(neighbours(f.reader, [f.start_with_readable, f.absent_uri]))
+    if any(r.uri == f.absent_uri for r in rows_c):
+        _fail(op_nb, "G6: an absent start was answered")
+    if rows_c != [readable_row]:
+        _fail(op_nb, f"G6: the rows must be the readable start alone, got {rows_c!r}")
     nb_hidden = neighbours(f.reader, [f.hidden_start])
     nb_absent = neighbours(f.reader, [f.absent_uri])
     if nb_hidden.outcome != "empty" or nb_hidden.model_dump() != nb_absent.model_dump():
