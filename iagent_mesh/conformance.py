@@ -604,6 +604,156 @@ def check_ontology_writer_graph_isolation_contract(
                   f"caller actually uses, only between a graph and the default one")
 
 
+# ── the ontology writer's append / replace_properties / service-capability arms, 2026-12-18 ──
+
+
+def check_ontology_writer_append_contract(
+    *,
+    call_append_first: Callable[[], MeshWriteResult],
+    call_append_second: Callable[[], MeshWriteResult],
+    call_append_escaping_triple: Callable[[], MeshWriteResult],
+    read_properties: Callable[[], "set[tuple[str, str]]"],
+    first_pairs: "set[tuple[str, str]]",
+    second_pairs: "set[tuple[str, str]]",
+) -> None:
+    """``MeshOntologyWriter.append`` inserts and deletes nothing.
+
+    The two calls append different triples to the same ``iri`` in the same graph.
+    ``call_append_escaping_triple`` appends a triple string that is not one statement of the
+    ``iri`` (for example one that closes the GRAPH clause); it must be ``refused`` and leave the
+    graph unchanged. ``read_properties`` returns the ``(predicate, object)`` pairs of that
+    ``iri`` in that graph, read AFTER both. ``first_pairs`` and ``second_pairs`` are the pairs each append adds.
+    """
+    op = "ontology.append"
+    for label, call in (("first", call_append_first), ("second", call_append_second)):
+        r = call()
+        if not r.applied:
+            _fail(op, f"the {label} append did not apply: outcome={r.outcome!r} "
+                      f"detail={r.detail!r} — nothing to verify")
+    present = set(read_properties())
+    missing_second = set(second_pairs) - present
+    if missing_second:
+        _fail(op, f"an append reported applied but its pairs {sorted(missing_second)!r} "
+                  f"are not in the graph")
+    missing_first = set(first_pairs) - present
+    if missing_first:
+        _fail(op, f"an append deleted what was there: after the second append the first "
+                  f"append's pairs {sorted(missing_first)!r} are gone")
+    before = set(present)
+    r = call_append_escaping_triple()
+    if r.outcome != "refused":
+        _fail(op, f"an append accepted a triple that is not one statement of its iri: "
+                  f"outcome={r.outcome!r}")
+    if set(read_properties()) != before:
+        _fail(op, "an append changed the graph on a triple that is not one statement of its iri")
+
+
+def check_ontology_writer_replace_properties_contract(
+    *,
+    call_seed: Callable[[], MeshWriteResult],
+    call_replace: Callable[[], MeshWriteResult],
+    call_replace_with_unnamed_predicate: Callable[[], MeshWriteResult],
+    read_properties: Callable[[], "set[tuple[str, str]]"],
+    other_pair: "tuple[str, str]",
+    old_pair: "tuple[str, str]",
+    new_pair: "tuple[str, str]",
+) -> None:
+    """``MeshOntologyWriter.replace_properties`` replaces only the predicates it is given.
+
+    ``call_seed`` puts ``other_pair`` and ``old_pair`` on the ``iri`` (a fixture may use
+    ``append``). ``call_replace`` replaces ``old_pair``'s predicate with ``new_pair``.
+    ``call_replace_with_unnamed_predicate`` passes a triple whose predicate is not in
+    ``predicates``; it must be ``refused`` and leave the graph unchanged. ``read_properties``
+    returns the ``iri``'s pairs in that graph, read AFTER the replace.
+    """
+    op = "ontology.replace_properties"
+    assert_fixture_discriminates(
+        f"{op} other vs old pair", other_pair[0], old_pair[0]
+    )
+    seeded = call_seed()
+    if not seeded.applied:
+        _fail(op, f"the seed did not apply: outcome={seeded.outcome!r} detail={seeded.detail!r}")
+    replaced = call_replace()
+    if not replaced.applied:
+        _fail(op, f"the replace did not apply: outcome={replaced.outcome!r} "
+                  f"detail={replaced.detail!r}")
+    present = set(read_properties())
+    if other_pair not in present:
+        _fail(op, f"replace_properties removed a predicate it was not given: {other_pair!r} "
+                  f"is gone")
+    if old_pair in present:
+        _fail(op, f"replace_properties did not remove the old value {old_pair!r}")
+    if new_pair not in present:
+        _fail(op, f"replace_properties did not insert the new value {new_pair!r}")
+    before = set(present)
+    r = call_replace_with_unnamed_predicate()
+    if r.outcome != "refused":
+        _fail(op, f"replace_properties accepted a triple whose predicate is not named: "
+                  f"outcome={r.outcome!r}")
+    if set(read_properties()) != before:
+        _fail(op, "replace_properties changed the graph on a triple whose predicate is not "
+                  "named")
+
+
+def check_ontology_writer_service_capability_contract(
+    *,
+    call_as_capable_service: Callable[[], MeshWriteResult],
+    call_as_service_without_capability: Callable[[], MeshWriteResult],
+    call_as_service_when_decider_raises: Callable[[], MeshWriteResult],
+    call_as_service_when_decider_returns_non_bool: Callable[[], MeshWriteResult],
+    call_as_service_with_no_sink: Callable[[], MeshWriteResult],
+    call_as_service_when_sink_raises: Callable[[], MeshWriteResult],
+    call_upsert_as_capable_service: Callable[[], MeshWriteResult],
+    records: Callable[[], Sequence[Any]],
+    writes: Callable[[], int],
+    service_subject: str,
+    capability: str,
+) -> None:
+    """A service that holds the declared capability may ``append`` or ``replace_properties``, is
+    recorded as the writer BEFORE the store is written, and every other service call is refused
+    with no store write. ``upsert`` is never open to a service.
+
+    ``records`` is what the sink received; ``writes`` counts store writes.
+    """
+    op = "ontology service write"
+
+    records_before = len(records())
+    writes_before = writes()
+    r = call_as_capable_service()
+    if r.outcome != "written":
+        _fail(op, f"a service holding the capability was not written: outcome={r.outcome!r} "
+                  f"detail={r.detail!r}")
+    added = list(records())[records_before:]
+    if len(added) != 1:
+        _fail(op, f"the capable service's call added {len(added)} records, not exactly 1")
+    rec = added[0]
+    if rec.kind != "service" or rec.subject != service_subject:
+        _fail(op, f"the record names {rec.kind!r} {rec.subject!r}, not the service "
+                  f"{service_subject!r} that wrote")
+    if rec.capability != capability:
+        _fail(op, f"the record's capability is {rec.capability!r}, not {capability!r}")
+    if writes() - writes_before != 1:
+        _fail(op, f"the capable service's call moved the store write count by "
+                  f"{writes() - writes_before}, not 1")
+
+    cases = (
+        ("admitted a service without the capability", call_as_service_without_capability),
+        ("admitted a service when the decider raised", call_as_service_when_decider_raises),
+        ("admitted a service when the decider returned a non-bool",
+         call_as_service_when_decider_returns_non_bool),
+        ("admitted a service with no record sink", call_as_service_with_no_sink),
+        ("wrote when the record sink raised", call_as_service_when_sink_raises),
+        ("upsert admitted a service", call_upsert_as_capable_service),
+    )
+    for why, call in cases:
+        before = writes()
+        r = call()
+        if r.outcome != "refused":
+            _fail(op, f"{why}: outcome={r.outcome!r}, not 'refused'")
+        if writes() != before:
+            _fail(op, f"{why}: the refused call still wrote to the store")
+
+
 # ── the graph-writer arm, ruled 2026-09-28 overnight ────────────────────────────────────────
 
 
