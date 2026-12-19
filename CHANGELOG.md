@@ -6,6 +6,12 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Added
+- `MeshGraphExplore` is the draft governed query path: four model-facing graph reads (`discover`, `traverse`, `fetch_content`, `count_accessible`) that gate every entity before the answer is built, a declared `RESULT_CAP` with `ExplorePage` saying when a result was cut short, and `check_graph_explore_contract` to prove an implementation keeps the three conditions.
+- `MeshGraphRouteReads` is the code-only sibling for route code, closing gaps G1 to G6: properties to match and order by are declared per label, closure depths are declared per relationship so a caller never passes one, a continuation cursor is opaque and bound to the initiator and the query and is refused with `CursorRefused` otherwise, and `has_neighbours` checks a bounded batch of starts one hop out. It adds `RoutePage`, `ClosureStep`, `NeighbourCheck` and `check_graph_route_reads_contract`.
+
 ## 0.9.33 — released 2026-12-18
 
 ### Added

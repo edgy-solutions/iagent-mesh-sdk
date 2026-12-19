@@ -100,6 +100,18 @@ __all__ = [
     "MeshVectorsWriter",
     "PayloadValue",
     "MeshOntologyWriter",
+    "EntityIdentity",
+    "EntityContent",
+    "RedactionRecord",
+    "ExplorePage",
+    "EXPLORE_OPERATIONS",
+    "MeshGraphExplore",
+    "CursorRefused",
+    "ClosureStep",
+    "NeighbourCheck",
+    "RoutePage",
+    "ROUTE_READ_OPERATIONS",
+    "MeshGraphRouteReads",
 ]
 
 
@@ -118,6 +130,14 @@ class DelegateIdentityRefused(PermissionError):
     accountable to, and is never a gate input (see the field's docstring). This names the
     boundary the same way ``ServiceIdentityRefused`` names its own, rather than making a caller
     catch the older exception and wonder whether "service" now means both.
+    """
+
+
+class CursorRefused(PermissionError):
+    """A continuation cursor was not issued to this initiator for this exact query, or was altered.
+
+    Raised by :class:`MeshGraphRouteReads` (G5). The message names the operation, as the identity
+    refusals do. It says nothing about who the cursor was issued to or what query it was for.
     """
 
 
@@ -1858,3 +1878,437 @@ class MeshOntologyWriter(Protocol):
         ``graph`` — see :meth:`Initiator.require_person_or_delegate` for the identity boundary and
         the reference implementation for the refusal shape on an unscoped request.
         """
+
+
+# ── the governed query path: MeshGraphExplore, DRAFT — docs/governed_query_path_spec.md ────────
+
+
+class EntityIdentity(BaseModel):
+    """One graph entity named, and nothing about it read: its ``uri`` and its ``label``.
+
+    An identity is not harmless because it carries no content. That an entity EXISTS, what kind
+    it is, and what it is joined to are facts about it, and :class:`MeshGraphExplore` gates them
+    exactly as it gates content (spec §1).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    uri: str
+    label: str
+
+
+class EntityContent(BaseModel):
+    """One entity's readable properties, returned only for an entity the initiator may read."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    uri: str
+    properties: Mapping[str, object]
+
+
+class RedactionRecord(BaseModel):
+    """What one :class:`MeshGraphExplore` call gated out, as written to the audit sink.
+
+    **AUDIT ONLY. Never in-band** (spec §2). It is written by the implementation as a side
+    effect, never placed on the :class:`MeshResult` it returns, and never shown to the initiator
+    or to the model acting for them. Even a bare count tells the reader that something matched
+    and was hidden, and "nothing was hidden" and "N things were hidden" are different answers.
+    ``MeshResult`` has no field to carry it (its ``extra`` is ``forbid``), and ``detail`` must
+    not mention it either.
+
+    ``operation`` is the name the call passed to :meth:`Initiator.require_person`, for example
+    ``graph.explore.discover``. ``subject`` is the initiator's own subject, carried as received.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    subject: str
+    operation: str
+    redacted_count: int = Field(ge=0)
+
+
+def _check_page_bounds(n_items: int, cap: int, cut_short_by: int) -> None:
+    """The two rules every page shares: it never exceeds its cap, and is cut short only when full."""
+    if n_items > cap:
+        raise ValueError(f"{n_items} items on a page whose cap is {cap}")
+    if cut_short_by and n_items != cap:
+        raise ValueError(
+            f"cut_short_by={cut_short_by} but the page holds {n_items} of a cap "
+            f"of {cap}. A page is cut short only when it is full"
+        )
+
+
+class ExplorePage(BaseModel):
+    """The rows of one answered :class:`MeshGraphExplore` read, and whether the cap cut them short.
+
+    An answered ``discover``, ``traverse`` or ``fetch_content`` carries exactly one of these as its
+    only row. ``cap`` is the implementation's declared ``RESULT_CAP``. ``cut_short_by`` is how many
+    more entities passed the gate than ``items`` holds; ``0`` means the page is complete. Ruled
+    2026-12-14: the engine's owner sets the cap, and a result must say when it was cut short and by
+    how much.
+
+    **``cut_short_by`` counts only entities that passed the gate.** An entity the initiator may
+    not read is never counted here. Counting it would put a redaction count in the answer, which
+    condition C2 forbids. What the cap left out the initiator could read by narrowing the query;
+    what the gate left out it never learns of.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: tuple[Union[EntityIdentity, EntityContent], ...] = Field(min_length=1)
+    cap: int = Field(ge=1)
+    cut_short_by: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _within_the_cap(self) -> "ExplorePage":
+        _check_page_bounds(len(self.items), self.cap, self.cut_short_by)
+        return self
+
+
+#: The operation names each :class:`MeshGraphExplore` method passes to
+#: :meth:`Initiator.require_person`, and writes as ``RedactionRecord.operation``.
+EXPLORE_OPERATIONS: tuple[str, ...] = (
+    "graph.explore.discover",
+    "graph.explore.traverse",
+    "graph.explore.fetch_content",
+    "graph.explore.count_accessible",
+)
+
+
+@runtime_checkable
+class MeshGraphExplore(Protocol):
+    """A bounded catalog of graph reads that a model combines at run time. **DRAFT; NOT BUILT
+    ANYWHERE.** The spec is ``docs/governed_query_path_spec.md``.
+
+    Separate from :class:`MeshGraph` on purpose. Each ``MeshGraph`` verb was reviewed on its
+    own and has one known access shape. Here a model chooses which of four operations to call,
+    in what order and with what arguments, and no person reviews that combination before it
+    runs. So every combination must be safe by construction, and that rests on three
+    conditions, each of which every method keeps:
+
+    1. **Gate before the answer is built** (spec §1). Every entity a response is built from is
+       checked against the initiator's need-to-know BEFORE it is placed in ``rows``, counted, or
+       followed: identities, counts and content alike. Nothing is assembled and then filtered.
+       So a query whose every match is hidden returns exactly what a query that matches nothing
+       returns, and an entity's existence, label and neighbours cannot be learned by asking.
+    2. **What was gated out is recorded for audit, never returned** (spec §2). See
+       :class:`RedactionRecord`. ``rows`` carries only what passed; ``detail`` says nothing
+       about what did not; there is no ``denied`` list and no count.
+    3. **The person's identity, never the engine's** (spec §3). Every method calls
+       ``initiator.require_person("graph.explore.<op>")`` first and gates on that initiator's
+       own subject. A service identity is refused with :class:`ServiceIdentityRefused` and a
+       delegate with :class:`DelegateIdentityRefused`: these are reads, and reads are person-only.
+       The engine's own identity is never the gate input.
+
+    ``iagent_mesh.conformance.check_graph_explore_contract`` tests an implementation against all
+    three, from a fixture the implementer builds.
+
+    **Result caps** (spec §4, ruled 2026-12-14). An implementation declares ``RESULT_CAP``, the
+    most items one answer holds; the engine's owner sets the number, and this interface sets none.
+    An answered ``discover``, ``traverse`` or ``fetch_content`` carries one :class:`ExplorePage`,
+    which says whether the cap cut it short and by how much, counting only entities that passed
+    the gate. ``count_accessible`` returns one number and is never cut short: a count that could
+    not finish is ``failed``, never a smaller number.
+
+    Also from the spec, not tested by that check: every method runs in the driver's read-only
+    transaction mode, and ``traverse`` takes no depth, so a walk of more than one hop cannot be
+    asked for.
+    """
+
+    #: This interface answers one way, so its results carry no mode.
+    MODES: tuple[str, ...] = ()
+
+    #: The most items one answer holds. Declared by every implementation, with no default here:
+    #: an implementation that does not declare it is not a ``MeshGraphExplore``.
+    RESULT_CAP: int
+
+    def discover(
+        self, initiator: Initiator, *, label: str, name_contains: Optional[str] = None
+    ) -> MeshResult:
+        """Identities of the entities with ``label`` (and, if given, a name containing
+        ``name_contains``) that the initiator may read.
+
+        **Gated before row construction, over identities.** A match the initiator may not read
+        is dropped before it becomes a row, and its drop is a :class:`RedactionRecord`.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | at least one match passes the gate | exactly one ``ExplorePage`` of ``EntityIdentity``, one per match that passed, up to the cap | none |
+        | ``empty`` | no match passes the gate, whether nothing matched or every match was gated out | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def traverse(
+        self,
+        initiator: Initiator,
+        *,
+        from_identity: str,
+        relationship: Optional[str] = None,
+        to_label: Optional[str] = None,
+    ) -> MeshResult:
+        """Identities one hop from ``from_identity`` that the initiator may read. One hop only:
+        there is no depth argument.
+
+        **Gated before row construction, over identities, at both ends.** ``from_identity`` must
+        itself pass the gate; if it does not, the answer is ``empty``, the same as for a uri that
+        does not exist. Each neighbour must pass before it becomes a row.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the start passes the gate and at least one neighbour does | exactly one ``ExplorePage`` of ``EntityIdentity``, one per neighbour that passed, up to the cap | none |
+        | ``empty`` | the start is absent or gated out, or no neighbour passes the gate | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def fetch_content(self, initiator: Initiator, *, identities: Sequence[str]) -> MeshResult:
+        """Content of each of ``identities`` that the initiator may read.
+
+        **Gated per identity before content is attached.** An identity that is absent and one
+        that is gated out are both simply missing from ``rows``; the answer never says which.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | at least one identity passes the gate | exactly one ``ExplorePage`` of ``EntityContent``, one per identity that passed, up to the cap | none |
+        | ``empty`` | none passes, whether absent or gated out | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def count_accessible(
+        self, initiator: Initiator, *, label: str, name_contains: Optional[str] = None
+    ) -> MeshResult:
+        """How many of the entities ``discover`` would return for the same arguments.
+
+        **Gate, then aggregate.** Only entities that passed the gate are counted. A count is
+        always an answer, zero included, so a label whose every match is gated out and a label
+        with no matches both answer ``0``.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the store was asked | exactly one row, an ``int`` of zero or more | none |
+        | ``failed`` | the store was asked and raised, or stopped before counting every match | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+
+# ── route reads: MeshGraphRouteReads, code-only (G1–G6, ruled 2026-12-18) ────────────────────
+
+
+class ClosureStep(BaseModel):
+    """One node reached by :meth:`MeshGraphRouteReads.closure`, and how it was reached.
+
+    ``hops`` is the length of the shortest gated path from the start; ``via`` is the uri of the
+    predecessor on one such path (the start itself when ``hops == 1``). Every node on that path
+    passed the gate, so ``via`` is never an identity the initiator may not read.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    uri: str
+    label: str
+    hops: int = Field(ge=1)
+    via: str
+
+
+class NeighbourCheck(BaseModel):
+    """Whether one start passed the gate and has at least one neighbour that does too."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    uri: str
+    has_neighbour: bool
+
+
+class RoutePage(BaseModel):
+    """The rows of one answered :meth:`~MeshGraphRouteReads.find` or ``closure`` read: one page.
+
+    ``cap`` is the implementation's declared ``RESULT_CAP``. ``cut_short_by`` is how many more
+    entities passed the gate than this page holds, and counts only entities that passed (as in
+    :class:`ExplorePage`). ``next_cursor`` is the opaque continuation (G5): it is present when,
+    and only when, the page was cut short.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: tuple[Union[EntityIdentity, ClosureStep], ...] = Field(min_length=1)
+    cap: int = Field(ge=1)
+    cut_short_by: int = Field(ge=0)
+    next_cursor: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _within_the_cap(self) -> "RoutePage":
+        _check_page_bounds(len(self.items), self.cap, self.cut_short_by)
+        if self.next_cursor == "":
+            raise ValueError("next_cursor is an empty string. An empty cursor is not 'no cursor'")
+        if (self.next_cursor is not None) != (self.cut_short_by > 0):
+            raise ValueError(
+                f"cut_short_by={self.cut_short_by} with next_cursor={self.next_cursor!r}. A page "
+                f"that was cut short must carry a cursor to the rest, and only such a page "
+                f"carries one"
+            )
+        return self
+
+
+#: The operation names each :class:`MeshGraphRouteReads` method passes to
+#: :meth:`Initiator.require_person`, and writes as ``RedactionRecord.operation``.
+ROUTE_READ_OPERATIONS: tuple[str, ...] = (
+    "graph.route.find", "graph.route.closure", "graph.route.has_neighbours",
+)
+
+
+@runtime_checkable
+class MeshGraphRouteReads(Protocol):
+    """Graph reads for route CODE: key lookup, equality, ordering, a bounded closure, a batched
+    neighbour check, and a continuation cursor. **DRAFT; NOT BUILT ANYWHERE.** Ruled 2026-12-18
+    (gaps G1-G6 of #29); see ``docs/interfaces.md`` section 11.
+
+    **Code-only.** Route code calls these. They are never in a model's tool catalogue: the
+    model-facing set stays :class:`MeshGraphExplore`'s four operations. This is a sibling of
+    that Protocol, not a subclass, so nothing here widens what a model can ask.
+
+    The same three conditions as :class:`MeshGraphExplore`, each kept by every method:
+
+    1. **C1, gate before the answer is built.** Every entity is checked against the initiator's
+       need-to-know before ordering, before the cap, and before a node is followed.
+    2. **C2, what was gated out is a** :class:`RedactionRecord` (``operation`` is the
+       ``graph.route.*`` name), never in-band: no count, no denied list, nothing in ``detail``.
+    3. **C3, the person's identity.** Each method calls
+       ``initiator.require_person("graph.route.<op>")`` first; a service is refused with
+       :class:`ServiceIdentityRefused` and a delegate with :class:`DelegateIdentityRefused`.
+
+    **Declarations**, set by the engine's owner, none defaulted here: an implementation that lacks
+    one is not a ``MeshGraphRouteReads``.
+
+    - ``RESULT_CAP``: the most items in one page, and the largest ``has_neighbours`` batch (>= 1).
+    - ``MATCH_PROPERTIES``: per label, the properties ``find`` may match on. A key lookup (G1)
+      and an equality filter (G2) both go through it.
+    - ``ORDER_PROPERTIES``: per label, the properties ``find`` may order by (G4).
+    - ``CLOSURE_DEPTHS``: per relationship, the most hops ``closure`` walks, each >= 1 (G3). The
+      caller never passes a depth.
+
+    **Cursors (G5).** A cursor is opaque and bound to the initiator and to the exact query: the
+    operation and every argument other than the cursor. A caller cannot construct one, alter one,
+    or reuse one for another person or another query; each of those raises
+    :class:`CursorRefused`. ``None`` means "first page"; an empty string is not ``None`` and is
+    refused. A cursor carries position, never permission: each page is gated when it is read. A
+    cursor never contains an identity the initiator may not read.
+
+    ``iagent_mesh.conformance.check_graph_route_reads_contract`` tests an implementation, from a
+    fixture the implementer builds.
+
+    Also from the spec, not tested by that check: every method runs in the driver's read-only
+    transaction mode.
+    """
+
+    #: This interface answers one way, so its results carry no mode.
+    MODES: tuple[str, ...] = ()
+
+    #: The most items in one page, and the largest ``has_neighbours`` batch. Declared, no default.
+    RESULT_CAP: int
+
+    #: Per label, the properties ``find`` may match on (G1, G2). Declared, no default.
+    MATCH_PROPERTIES: Mapping[str, tuple[str, ...]]
+
+    #: Per label, the properties ``find`` may order by (G4). Declared, no default.
+    ORDER_PROPERTIES: Mapping[str, tuple[str, ...]]
+
+    #: Per relationship, the most hops ``closure`` walks, each at least 1 (G3). Declared, no default.
+    CLOSURE_DEPTHS: Mapping[str, int]
+
+    def find(
+        self,
+        initiator: Initiator,
+        *,
+        label: str,
+        equals: Mapping[str, object] = MappingProxyType({}),
+        order_by: Optional[str] = None,
+        descending: bool = False,
+        cursor: Optional[str] = None,
+    ) -> MeshResult:
+        """Identities of the entities with ``label`` whose properties equal every pair in
+        ``equals`` (exact ``==``, all must match) that the initiator may read. An empty ``equals``
+        is no filter.
+
+        After ``require_person``: a key of ``equals`` not in ``MATCH_PROPERTIES.get(label, ())``
+        raises ``ValueError`` naming the property and the label, and so does an ``order_by`` not
+        in ``ORDER_PROPERTIES.get(label, ())``. A ``cursor`` is checked as described on the class.
+
+        **Order.** With ``order_by``, by that property (descending if asked), ties broken by uri
+        ascending; an entity without the property sorts after every entity that has it, in either
+        direction. Without it, by uri ascending. **The gate runs before ordering and before the
+        cap:** the page is the first ``RESULT_CAP`` of the entities that passed, in order.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | at least one match passes the gate | exactly one ``RoutePage`` of ``EntityIdentity``, one per match that passed, up to the cap | none |
+        | ``empty`` | no match passes the gate, whether nothing matched or every match was gated out | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def closure(
+        self,
+        initiator: Initiator,
+        *,
+        from_identity: str,
+        relationship: str,
+        cursor: Optional[str] = None,
+    ) -> MeshResult:
+        """Every node reachable from ``from_identity`` along outgoing ``relationship`` edges,
+        within the depth ``CLOSURE_DEPTHS[relationship]`` declares, that the initiator may read.
+
+        A ``relationship`` not in ``CLOSURE_DEPTHS`` raises ``ValueError`` (after
+        ``require_person``). There is no depth argument.
+
+        **The gate is applied at every node.** The start is gated: an absent start and a hidden
+        one answer ``empty`` identically. A node is returned if and only if some path of at most
+        ``d`` hops from the start has every node on it, the start included, passing the gate. A
+        node that fails the gate is neither returned nor followed: it ends that branch, so what
+        lies behind it is never reached through it. Each node appears once; cycles are harmless;
+        the start is never a row. ``hops`` is the shortest such path's length and ``via`` the
+        predecessor on one of them. Order: by ``hops``, then uri; paged as ``find`` is.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the start passes the gate and at least one node is reached | exactly one ``RoutePage`` of ``ClosureStep``, one per node reached, up to the cap | none |
+        | ``empty`` | the start is absent or gated out, or no neighbour passes the gate | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def has_neighbours(
+        self,
+        initiator: Initiator,
+        *,
+        from_identities: Sequence[str],
+        relationship: Optional[str] = None,
+        to_label: Optional[str] = None,
+    ) -> MeshResult:
+        """For each of ``from_identities``, whether it has a neighbour one hop out (as
+        :meth:`MeshGraphExplore.traverse`, with the same optional ``relationship`` and
+        ``to_label``) that the initiator may read.
+
+        After ``require_person``: an empty ``from_identities``, or more than ``RESULT_CAP``,
+        raises ``ValueError``. Duplicates are answered once, at their first position.
+
+        **Each start is gated.** A hidden start and an absent one are simply missing from the
+        rows, identically. ``has_neighbour`` is true only if at least one neighbour passes the
+        gate: a start whose only neighbours are hidden answers false, as one with none does. The
+        batch is bounded by the cap, so this read is never cut short and carries no page.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | at least one start passes the gate | one ``NeighbourCheck`` per start that passed, in input order | none |
+        | ``empty`` | no start passes the gate, whether absent or gated out | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
