@@ -2274,6 +2274,7 @@ class MeshGraphRouteReads(Protocol):
         lies behind it is never reached through it. Each node appears once; cycles are harmless;
         the start is never a row. ``hops`` is the shortest such path's length and ``via`` the
         predecessor on one of them. Order: by ``hops``, then uri; paged as ``find`` is.
+        Each node gated out is audited once per call, however many edges lead to it.
 
         | outcome | when | rows | detail |
         |---|---|---|---|

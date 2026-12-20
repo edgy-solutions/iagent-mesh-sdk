@@ -1,5 +1,5 @@
 """`MeshGraphRouteReads` and `check_graph_route_reads_contract`: the code-only sibling of
-`MeshGraphExplore` (`docs/governed_query_path_spec.md` section 7, ruled 2026-12-18). DRAFT. No
+`MeshGraphExplore` (`docs/governed_query_path_spec.md` section 7, ruled 2026-12-18). No
 engine implements this yet.
 
 The three conditions are the explore arm's, and every test names the one it covers:
@@ -1031,6 +1031,92 @@ def test_C3_each_kind_is_checked_separately(op, kind):
     word = {"service": "service", "delegate": "delegate"}[kind]
     with pytest.raises(ConformanceFailure, match=_pre(op) + rf"C3: a {word} identity was served"):
         _run(ServesOnly())
+
+
+# gov's asks on #29: an audit that counts a gated-out node twice, a closure audit that counts
+# nothing or twice, a limit off by one, and a hidden start that answers unlike an absent one in a
+# field other than the outcome
+
+@defect(_pre(FIND) + r"C2: one hidden match was gated out")
+class FindAuditsTheHiddenMatchTwice(_R):
+    def _gate(self, who, op, uris):
+        passed = [u for u in uris if self._may_read(who, u)]
+        if len(passed) != len(uris):
+            self._record(who, op, 2 * (len(uris) - len(passed)) if op == FIND else len(uris) - len(passed))
+        return passed
+
+
+@defect(_pre(NB) + r"C2: a hidden neighbour was gated out; expected audit totalling 1")
+class NeighboursAuditsTheHiddenNeighbourTwice(_R):
+    def _gate_neighbours(self, who, near):
+        passed = [u for u in near if self._may_read(who, u)]
+        if len(passed) != len(near):
+            self._record(who, NB, 2 * (len(near) - len(passed)))
+        return passed
+
+
+@defect(_pre(CLOSURE) + r"C2: a closure call must audit each node it gated out once; expected a total of 1")
+class ClosureAuditsWithACountOfZero(_R):
+    def _record(self, who, op, n):
+        super()._record(who, op, 0 if op == CLOSURE else n)
+
+
+@defect(_pre(CLOSURE) + r"C2: a closure call must audit each node it gated out once; expected a total of 1")
+class ClosureAuditsTheGatedNodeTwice(_R):
+    def _record(self, who, op, n):
+        super()._record(who, op, 2 * n if op == CLOSURE else n)
+
+
+@defect(_pre(NB) + r"G6/caps: a batch larger than RESULT_CAP was accepted")
+class BatchLimitOffByOne(_R):
+    def _check_batch(self, from_identities):
+        if not from_identities:
+            raise ValueError("has_neighbours needs at least one start")
+        if len(from_identities) > self.RESULT_CAP + 1:
+            raise ValueError("too many starts")
+
+
+class _FindHiddenSaysGated(_R):
+    def find(self, initiator, *, label, equals=MappingProxyType({}), **kw):
+        got = super().find(initiator, label=label, equals=equals, **kw)
+        if got.outcome == "empty" and self._matches(label, equals):
+            return MeshResult.empty(mode="gated")
+        return got
+
+
+class _ClosureHiddenStartSaysGated(_R):
+    def closure(self, initiator, *, from_identity, relationship, cursor=None):
+        got = super().closure(initiator, from_identity=from_identity, relationship=relationship,
+                              cursor=cursor)
+        if got.outcome == "empty" and from_identity in ENTITIES:
+            return MeshResult.empty(mode="gated")
+        return got
+
+
+class _NeighboursHiddenStartSaysGated(_R):
+    def has_neighbours(self, initiator, *, from_identities, relationship=None, to_label=None):
+        got = super().has_neighbours(initiator, from_identities=from_identities,
+                                     relationship=relationship, to_label=to_label)
+        if got.outcome == "empty" and any(u in ENTITIES for u in from_identities):
+            return MeshResult.empty(mode="gated")
+        return got
+
+
+@pytest.mark.parametrize("defective,match", [
+    pytest.param(_FindHiddenSaysGated, _pre(FIND) + r"C1: a query whose only match is hidden",
+                 id="find-hidden_equals"),
+    pytest.param(_ClosureHiddenStartSaysGated,
+                 _pre(CLOSURE) + r"G3: a hidden start was walked, or answered unlike an absent one",
+                 id="closure-closure_hidden"),
+    pytest.param(_NeighboursHiddenStartSaysGated,
+                 _pre(NB) + r"G6: a hidden start must look exactly like an absent one",
+                 id="has_neighbours-hidden_start"),
+])
+def test_C1_a_hidden_reply_that_is_empty_but_differs_from_an_absent_one_is_caught(defective, match):
+    """C1. ``outcome == "empty"`` is not enough: the whole reply, mode included, must equal the
+    absent one, or the reply tells the reader the hidden entity exists."""
+    with pytest.raises(ConformanceFailure, match=match):
+        _run(defective())
 
 
 @pytest.mark.parametrize("defective,match", DEFECTS)

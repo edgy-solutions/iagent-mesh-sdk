@@ -2134,7 +2134,7 @@ def check_provenance_sources_contract(
                       f"or a bare None a caller could mistake for 'not yet checked'")
 
 
-# ── check_graph_explore_contract, DRAFT — the governed query path, docs/governed_query_path_spec.md
+# ── check_graph_explore_contract, no engine implements this yet — the governed query path, docs/governed_query_path_spec.md
 # Each arm names the condition it tests: C1 gate before the answer is built (§1), C2 audit only
 # (§2), C3 the person's identity (§3). ──────────────────────────────────────────────────────────
 
@@ -2406,7 +2406,7 @@ def check_graph_explore_contract(
                       f"input must be a person")
 
 
-# ── check_graph_route_reads_contract, DRAFT — MeshGraphRouteReads, code-only (G1–G6, 2026-12-18) ─
+# ── check_graph_route_reads_contract, no engine implements this yet — MeshGraphRouteReads, code-only (G1–G6, 2026-12-18) ─
 # The same three conditions as the explore arm (C1, C2, C3) plus one tag per gap: G1 key lookup,
 # G2 equality on declared properties, G3 closure over a declared depth gated at every node, G4
 # order then cap, G5 an opaque cursor bound to the initiator and the query, G6 a batched
@@ -2439,7 +2439,9 @@ class RouteReadsFixture:
     of at least 2; ``undeclared_relationship`` is not declared. From ``closure_start`` (both
     people may read it): ``closure_expected`` maps each node ``reader`` reaches to ``(hops, via)``
     and holds more entries than ``RESULT_CAP``; ``closure_hidden`` is a hop-1 node ``reader`` may
-    not read; ``closure_behind_hidden`` is a node ``reader`` may read, within ``d`` hops, reached
+    not read, and the only node ``reader`` may not read that a gated walk from ``closure_start``,
+    within the declared depth, meets (each node gated out counts once per call, however many
+    edges lead to it, so the call's audit totals 1); ``closure_behind_hidden`` is a node ``reader`` may read, within ``d`` hops, reached
     ONLY through ``closure_hidden``; ``closure_beyond_depth`` is a node ``reader`` may read, at
     exactly ``d + 1`` hops along a readable path and not nearer.
 
@@ -2777,6 +2779,9 @@ def check_graph_route_reads_contract(
     ):
         _fail(op_closure, f"C2: the gated-out nodes must be audit records for {op_closure} and "
                           f"reader's subject, at least one in all, got {closure_audit!r}")
+    if sum(r.redacted_count for r in closure_audit) != 1:
+        _fail(op_closure, f"C2: a closure call must audit each node it gated out once; expected "
+                          f"a total of 1 for {op_closure}, got {closure_audit!r}")
     if first.detail is not None:
         _fail(op_closure, f"C2: an answered closure carries detail {first.detail!r}")
     from_hidden = closure(f.reader, start=f.closure_hidden)

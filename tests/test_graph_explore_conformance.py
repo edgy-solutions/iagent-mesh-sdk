@@ -1,5 +1,5 @@
 """`MeshGraphExplore` and `check_graph_explore_contract`: the SDK side of the governed query path
-(`docs/governed_query_path_spec.md`). DRAFT. No engine implements this yet.
+(`docs/governed_query_path_spec.md`). No engine implements this yet.
 
 Every test names the spec condition it covers:
 
@@ -379,6 +379,82 @@ def test_C2_an_audit_record_under_the_wrong_subject_is_caught():
 
     with pytest.raises(ConformanceFailure, match=r"discover: C2: one hidden match"):
         _run(AuditsAsTheEngine())
+
+
+def test_C2_a_label_discover_that_audits_the_hidden_match_twice_is_caught():
+    """C2. One gated-out entity is one unit of redaction, not two."""
+
+    class AuditsTwice(_Explore):
+        def discover(self, initiator, *, label, name_contains=None):
+            initiator.require_person(D)
+            matches = self._matches(label, name_contains)
+            passed = [u for u in matches if self._may_read(initiator, u)]
+            if len(passed) != len(matches):
+                self.audit.append(RedactionRecord(subject=initiator.subject, operation=D,
+                                                  redacted_count=2))
+            return self._ids(passed)
+
+    with pytest.raises(ConformanceFailure, match=r"discover: C2: one hidden match was gated out"):
+        _run(AuditsTwice())
+
+
+def test_C2_a_traverse_that_audits_under_another_subject_is_caught():
+    """C2. The traverse record names the person who asked, whatever the other operations do."""
+
+    class TraverseAuditsAsSomeoneElse(_Explore):
+        def _gate(self, who, op, uris):
+            passed = [u for u in uris if self._may_read(who, u)]
+            if len(passed) != len(uris):
+                self.audit.append(RedactionRecord(
+                    subject="someone-else" if op == T else who.subject, operation=op,
+                    redacted_count=len(uris) - len(passed)))
+            return passed
+
+    with pytest.raises(ConformanceFailure, match=r"traverse: C2: one neighbour was gated out"):
+        _run(TraverseAuditsAsSomeoneElse())
+
+
+class _TraverseHiddenStartSaysGated(_Explore):
+    def traverse(self, initiator, *, from_identity, relationship=None, to_label=None):
+        if from_identity in ENTITIES and not self._may_read(initiator, from_identity):
+            initiator.require_person(T)
+            return MeshResult.empty(mode="gated")
+        return super().traverse(initiator, from_identity=from_identity)
+
+
+class _ContentOfHiddenSaysGated(_Explore):
+    def fetch_content(self, initiator, *, identities):
+        got = super().fetch_content(initiator, identities=identities)
+        if got.outcome == "empty" and any(u in ENTITIES for u in identities):
+            return MeshResult.empty(mode="gated")
+        return got
+
+
+@pytest.mark.parametrize("defective,match", [
+    pytest.param(_TraverseHiddenStartSaysGated, r"traverse: C1: a walk from an entity the reader",
+                 id="traverse-from-a-hidden-start"),
+    pytest.param(_ContentOfHiddenSaysGated, r"fetch_content: C1: asking for a hidden entity's content",
+                 id="fetch_content-of-a-hidden-identity"),
+])
+def test_C1_a_hidden_reply_that_is_empty_but_differs_from_an_absent_one_is_caught(defective, match):
+    """C1. ``outcome == "empty"`` is not enough: the whole reply, mode included, must equal the
+    absent one, or the reply tells the reader the hidden entity exists."""
+    with pytest.raises(ConformanceFailure, match=match):
+        _run(defective())
+
+
+def test_C1_a_count_that_is_the_readers_number_for_every_caller_is_caught():
+    """C1. The count is gated per person: full_reader must see a larger one than reader."""
+
+    class CountsForAliceWhoeverAsks(_Explore):
+        def count_accessible(self, initiator, *, label, name_contains=None):
+            initiator.require_person(C)
+            alice = [u for u in self._matches(label, name_contains) if u in GRANTS["alice"]]
+            return MeshResult.answered([len(alice)])
+
+    with pytest.raises(ConformanceFailure,
+                       match=r"count_accessible: C1: full_reader's count must be larger than reader's"):
+        _run(CountsForAliceWhoeverAsks())
 
 
 # ── C3: the person's identity, never the engine's ─────────────────────────────────────────
