@@ -246,6 +246,21 @@ class TruncatedOnFull(FakeCatalogue):
         return "truncated"
 
 
+class CutButModeOutsideModes(FakeCatalogue):
+    """Reports a cut answer as "partial", which is not in `MeshCatalogue.MODES`. Called in process,
+    nothing but the truncation arm's own leg stops it."""
+
+    def _mode(self, cut):
+        return "partial" if cut else super()._mode(cut)
+
+
+class FullButModeOutsideModes(FakeCatalogue):
+    """Reports a full answer as "whole", which is not in `MeshCatalogue.MODES`."""
+
+    def _mode(self, cut):
+        return super()._mode(cut) if cut else "whole"
+
+
 class DenyAll(FakeCatalogue):
     """Answers nobody: every read is `empty` for every initiator."""
 
@@ -287,6 +302,8 @@ class AdmitsDelegate(FakeCatalogue):
     (RevealsUnasked, run_lineage, "revealed 'urn:li:dataset:\\(c\\)'"),
     (CutButComplete, run_truncation, "served a cut answer as complete"),
     (TruncatedOnFull, run_truncation, "named a full answer truncated"),
+    (CutButModeOutsideModes, run_truncation, "a cut answer carried mode 'partial', not 'truncated'"),
+    (FullButModeOutsideModes, run_truncation, "a full answer carried mode 'whole', not 'complete'"),
     (AdmitsService, run_identity, "admitted a SERVICE"),
     (AdmitsDelegate, run_identity, "admitted a DELEGATE"),
 ])
