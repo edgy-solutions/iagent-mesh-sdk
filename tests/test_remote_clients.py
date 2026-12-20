@@ -152,3 +152,42 @@ def test_initiator_is_serialized_into_the_request_body():
     }
     assert captured["body"]["subject"] == "urn:subject"
     assert captured["body"]["verb"] == "mesh:verb"
+
+
+# ── the three schema reads added with the service-admitted boundary: op name and body ───────
+
+
+def _sent(call) -> tuple:
+    """Run `call(client)` against a stub and return (path, body) of the one request it sent."""
+    import json
+
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["path"] = request.url.path
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"outcome": "empty"})
+
+    call(MeshGraphRemoteClient(BASE_URL, _client_for(handler)))
+    return captured["path"], captured["body"]
+
+
+_WIRE_INITIATOR = {"subject": "person:chris", "kind": "person", "on_behalf_of": None, "authz_id": None}
+
+
+def test_ancestors_batch_sends_its_op_name_iris_max_hops_and_the_initiator():
+    path, body = _sent(lambda c: c.ancestors_batch(_initiator(), ["urn:a", "urn:b"], max_hops=4))
+    assert path == "/mesh/graph/ancestors_batch"
+    assert body == {"initiator": _WIRE_INITIATOR, "iris": ["urn:a", "urn:b"], "max_hops": 4}
+
+
+def test_not_offered_sends_its_op_name_and_the_initiator():
+    path, body = _sent(lambda c: c.not_offered(_initiator()))
+    assert path == "/mesh/graph/not_offered"
+    assert body == {"initiator": _WIRE_INITIATOR}
+
+
+def test_labels_for_sends_its_op_name_uris_and_the_initiator():
+    path, body = _sent(lambda c: c.labels_for(_initiator(), ["urn:a", "urn:b"]))
+    assert path == "/mesh/graph/labels_for"
+    assert body == {"initiator": _WIRE_INITIATOR, "uris": ["urn:a", "urn:b"]}

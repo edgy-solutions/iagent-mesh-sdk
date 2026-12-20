@@ -50,6 +50,14 @@ def test_a_delegate_is_refused_and_the_message_names_the_operation():
         DELEGATE.require_person_or_service("some_schema_read")
 
 
+def test_a_fourth_kind_built_past_validation_is_refused_not_admitted():
+    """`kind` is a Literal of three, so a fourth arrives only through `model_construct`. The
+    allowlist refuses it by construction, never by a fall-through."""
+    robot = Initiator.model_construct(subject="x", kind="robot", on_behalf_of=None, authz_id=None)
+    with pytest.raises(ServiceIdentityRefused, match="graph.registry"):
+        robot.require_person_or_service("graph.registry")
+
+
 # ── the reference fake ──
 
 
@@ -362,6 +370,30 @@ def test_defect_9_an_identifier_inside_a_longer_string_is_caught_by_substring():
     assert EMBEDDED != INST_A  # an equality-only scan would miss it
     with pytest.raises(ConformanceFailure, match="registry: a service read revealed"):
         _run_reveal(_RegistryHidesIdInLabel())
+
+
+class _LabelsKeyedByInstance(_SchemaGraph):
+    """The natural shape for labels: the instance identifier is a dict KEY, the label the value."""
+
+    def labels_for(self, initiator, uris):
+        self._schema_gate(initiator, "labels_for")
+        return MeshResult.answered([{u: "label"} for u in uris])
+
+
+def test_defect_14_an_instance_identifier_that_is_only_a_dict_key_is_caught():
+    with pytest.raises(ConformanceFailure, match="labels_for: a service read revealed"):
+        _run_reveal(_LabelsKeyedByInstance())
+
+
+@pytest.mark.parametrize("container", [tuple, set, frozenset], ids=["tuple", "set", "frozenset"])
+def test_defect_15_an_instance_identifier_only_inside_a_tuple_or_a_set_is_caught(container):
+    class _ChainInAContainer(_SchemaGraph):
+        def ancestors_batch(self, initiator, iris, *, max_hops):
+            self._schema_gate(initiator, "ancestors_batch")
+            return MeshResult.answered([{"iri": CLS_C, "chain": container([CLS_C, INST_A])}])
+
+    with pytest.raises(ConformanceFailure, match="ancestors_batch: a service read revealed"):
+        _run_reveal(_ChainInAContainer())
 
 
 def test_defect_10_a_store_with_no_instances_fails_the_fixture_check():
