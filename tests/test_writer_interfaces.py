@@ -140,6 +140,14 @@ def test_MeshOntologyWriter_requires_graph_not_optional():
     )
 
 
+def test_MeshOntologyWriter_method_set():
+    """AMENDED 2026-12-18, on the architect's ruling: `append` joined `upsert` as the
+    insert-only method, and `replace_properties` as the per-predicate replace that does not wipe
+    the IRI's other triples. A service holding a declared capability may call those two."""
+    names = {n for n in dir(MeshOntologyWriter) if not n.startswith("_")}
+    assert names == {"upsert", "append", "replace_properties"}
+
+
 def test_MeshVectorsWriter_declares_write_and_relocate_as_SEPARATE_methods():
     """The hazard ruled against 2026-09-27: one method taking an optional vector would make
     'supply your own vector' look like a normal parameter on the everyday write path. AMENDED
