@@ -87,7 +87,7 @@ _PKG = pathlib.Path(iagent_mesh.__file__).parent
 #: Modules whose public surface IS the package's surface. Every `__all__` name must be reachable
 #: from `import iagent_mesh`.
 _EXPORTED = {
-    "asset_contract", "conformance", "declarations", "discovery", "edge_types", "enumeration",
+    "asset_contract", "catalogue", "conformance", "declarations", "discovery", "edge_types", "enumeration",
     "export_profile", "graph_manifest", "ingest", "interfaces", "lifecycle_status",
     "maintenance_bridge",
     "measure_series", "normalize", "paged_answer", "pdp_answer", "persistence", "provenance",

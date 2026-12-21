@@ -36,6 +36,7 @@ from .interfaces import (
     CorruptCollectionMarker,
     DelegateIdentityRefused,
     Initiator,
+    MeshCatalogue,
     ServiceIdentityRefused,
     collection_marker,
     marker_predates_collection,
@@ -74,6 +75,10 @@ __all__ = [
     "check_mesh_artifacts_list_by_kind_contract",
     "check_mesh_data_entitlement_contract",
     "check_mesh_data_size_gate_contract",
+    "check_mesh_catalogue_entitlement_contract",
+    "check_mesh_catalogue_lineage_edges_contract",
+    "check_mesh_catalogue_truncation_contract",
+    "check_mesh_catalogue_identity_contract",
     "check_system_of_record_query_contract",
     "check_system_of_record_query_independence_contract",
     "check_provenance_floor_contract",
@@ -730,6 +735,156 @@ def check_ontology_writer_graph_isolation_contract(
                   f"An upsert into graph A leaked into a DIFFERENT NAMED graph — the document-graph "
                   f"scoping this Protocol exists to guarantee does not hold between two graphs a "
                   f"caller actually uses, only between a graph and the default one")
+
+
+# ── the ontology writer's append / replace_properties / service-capability arms, 2026-12-18 ──
+
+
+def check_ontology_writer_append_contract(
+    *,
+    call_append_first: Callable[[], MeshWriteResult],
+    call_append_second: Callable[[], MeshWriteResult],
+    call_append_escaping_triple: Callable[[], MeshWriteResult],
+    read_properties: Callable[[], "set[tuple[str, str]]"],
+    first_pairs: "set[tuple[str, str]]",
+    second_pairs: "set[tuple[str, str]]",
+) -> None:
+    """``MeshOntologyWriter.append`` inserts and deletes nothing.
+
+    The two calls append different triples to the same ``iri`` in the same graph.
+    ``call_append_escaping_triple`` appends a triple string that is not one statement of the
+    ``iri`` (for example one that closes the GRAPH clause); it must be ``refused`` and leave the
+    graph unchanged. ``read_properties`` returns the ``(predicate, object)`` pairs of that
+    ``iri`` in that graph, read AFTER both. ``first_pairs`` and ``second_pairs`` are the pairs each append adds.
+    """
+    op = "ontology.append"
+    for label, call in (("first", call_append_first), ("second", call_append_second)):
+        r = call()
+        if not r.applied:
+            _fail(op, f"the {label} append did not apply: outcome={r.outcome!r} "
+                      f"detail={r.detail!r} — nothing to verify")
+    present = set(read_properties())
+    missing_second = set(second_pairs) - present
+    if missing_second:
+        _fail(op, f"an append reported applied but its pairs {sorted(missing_second)!r} "
+                  f"are not in the graph")
+    missing_first = set(first_pairs) - present
+    if missing_first:
+        _fail(op, f"an append deleted what was there: after the second append the first "
+                  f"append's pairs {sorted(missing_first)!r} are gone")
+    before = set(present)
+    r = call_append_escaping_triple()
+    if r.outcome != "refused":
+        _fail(op, f"an append accepted a triple that is not one statement of its iri: "
+                  f"outcome={r.outcome!r}")
+    if set(read_properties()) != before:
+        _fail(op, "an append changed the graph on a triple that is not one statement of its iri")
+
+
+def check_ontology_writer_replace_properties_contract(
+    *,
+    call_seed: Callable[[], MeshWriteResult],
+    call_replace: Callable[[], MeshWriteResult],
+    call_replace_with_unnamed_predicate: Callable[[], MeshWriteResult],
+    read_properties: Callable[[], "set[tuple[str, str]]"],
+    other_pair: "tuple[str, str]",
+    old_pair: "tuple[str, str]",
+    new_pair: "tuple[str, str]",
+) -> None:
+    """``MeshOntologyWriter.replace_properties`` replaces only the predicates it is given.
+
+    ``call_seed`` puts ``other_pair`` and ``old_pair`` on the ``iri`` (a fixture may use
+    ``append``). ``call_replace`` replaces ``old_pair``'s predicate with ``new_pair``.
+    ``call_replace_with_unnamed_predicate`` passes a triple whose predicate is not in
+    ``predicates``; it must be ``refused`` and leave the graph unchanged. ``read_properties``
+    returns the ``iri``'s pairs in that graph, read AFTER the replace.
+    """
+    op = "ontology.replace_properties"
+    assert_fixture_discriminates(
+        f"{op} other vs old pair", other_pair[0], old_pair[0]
+    )
+    seeded = call_seed()
+    if not seeded.applied:
+        _fail(op, f"the seed did not apply: outcome={seeded.outcome!r} detail={seeded.detail!r}")
+    replaced = call_replace()
+    if not replaced.applied:
+        _fail(op, f"the replace did not apply: outcome={replaced.outcome!r} "
+                  f"detail={replaced.detail!r}")
+    present = set(read_properties())
+    if other_pair not in present:
+        _fail(op, f"replace_properties removed a predicate it was not given: {other_pair!r} "
+                  f"is gone")
+    if old_pair in present:
+        _fail(op, f"replace_properties did not remove the old value {old_pair!r}")
+    if new_pair not in present:
+        _fail(op, f"replace_properties did not insert the new value {new_pair!r}")
+    before = set(present)
+    r = call_replace_with_unnamed_predicate()
+    if r.outcome != "refused":
+        _fail(op, f"replace_properties accepted a triple whose predicate is not named: "
+                  f"outcome={r.outcome!r}")
+    if set(read_properties()) != before:
+        _fail(op, "replace_properties changed the graph on a triple whose predicate is not "
+                  "named")
+
+
+def check_ontology_writer_service_capability_contract(
+    *,
+    call_as_capable_service: Callable[[], MeshWriteResult],
+    call_as_service_without_capability: Callable[[], MeshWriteResult],
+    call_as_service_when_decider_raises: Callable[[], MeshWriteResult],
+    call_as_service_when_decider_returns_non_bool: Callable[[], MeshWriteResult],
+    call_as_service_with_no_sink: Callable[[], MeshWriteResult],
+    call_as_service_when_sink_raises: Callable[[], MeshWriteResult],
+    call_upsert_as_capable_service: Callable[[], MeshWriteResult],
+    records: Callable[[], Sequence[Any]],
+    writes: Callable[[], int],
+    service_subject: str,
+    capability: str,
+) -> None:
+    """A service that holds the declared capability may ``append`` or ``replace_properties``, is
+    recorded as the writer BEFORE the store is written, and every other service call is refused
+    with no store write. ``upsert`` is never open to a service.
+
+    ``records`` is what the sink received; ``writes`` counts store writes.
+    """
+    op = "ontology service write"
+
+    records_before = len(records())
+    writes_before = writes()
+    r = call_as_capable_service()
+    if r.outcome != "written":
+        _fail(op, f"a service holding the capability was not written: outcome={r.outcome!r} "
+                  f"detail={r.detail!r}")
+    added = list(records())[records_before:]
+    if len(added) != 1:
+        _fail(op, f"the capable service's call added {len(added)} records, not exactly 1")
+    rec = added[0]
+    if rec.kind != "service" or rec.subject != service_subject:
+        _fail(op, f"the record names {rec.kind!r} {rec.subject!r}, not the service "
+                  f"{service_subject!r} that wrote")
+    if rec.capability != capability:
+        _fail(op, f"the record's capability is {rec.capability!r}, not {capability!r}")
+    if writes() - writes_before != 1:
+        _fail(op, f"the capable service's call moved the store write count by "
+                  f"{writes() - writes_before}, not 1")
+
+    cases = (
+        ("admitted a service without the capability", call_as_service_without_capability),
+        ("admitted a service when the decider raised", call_as_service_when_decider_raises),
+        ("admitted a service when the decider returned a non-bool",
+         call_as_service_when_decider_returns_non_bool),
+        ("admitted a service with no record sink", call_as_service_with_no_sink),
+        ("wrote when the record sink raised", call_as_service_when_sink_raises),
+        ("upsert admitted a service", call_upsert_as_capable_service),
+    )
+    for why, call in cases:
+        before = writes()
+        r = call()
+        if r.outcome != "refused":
+            _fail(op, f"{why}: outcome={r.outcome!r}, not 'refused'")
+        if writes() != before:
+            _fail(op, f"{why}: the refused call still wrote to the store")
 
 
 # ── the graph-writer arm, ruled 2026-09-28 overnight ────────────────────────────────────────
@@ -1692,6 +1847,156 @@ def check_mesh_data_size_gate_contract(
         _fail(op, "an oversized resolve failed with no detail naming the gate — 'something went "
                   "wrong' is how an operator relearns the pod-killing incident this arm exists "
                   "to keep from repeating silently")
+
+
+# ── the MeshCatalogue arms, added 2026-12-18 — the architect's "MeshCatalogue for the 5" ruling ──
+
+
+def check_mesh_catalogue_entitlement_contract(
+    *,
+    op: str,
+    call_entitled: Callable[[], MeshResult],
+    call_unentitled: Callable[[], MeshResult],
+    call_absent: Callable[[], MeshResult],
+) -> None:
+    """Proves an unentitled catalogue read is `empty`, indistinguishable from "no such thing" —
+    the same collapse `check_mesh_artifacts_entitlement_contract` proves for artifacts, run once
+    per `MeshCatalogue` method (`op` names it; a fixture calls this five times).
+
+    `call_entitled` reads something the fixture grants the initiator: `answered`, with rows and a
+    `mode` in `MeshCatalogue.MODES`. `call_unentitled` makes the SAME read as an initiator the
+    fixture refuses: `empty`. `call_absent` reads something the fixture never held, as the
+    entitled initiator: `empty`. Discriminates entitled against unentitled ONLY — absent and
+    unentitled are required to be alike, so asking the fixture to tell them apart would be asking
+    for the side channel this arm refuses.
+    """
+    where = f"catalogue.{op}"
+
+    entitled = call_entitled()
+    if entitled.outcome != "answered" or not entitled.rows:
+        _fail(where, f"an initiator entitled to what the fixture holds got "
+                     f"outcome={entitled.outcome!r} with {len(entitled.rows)} rows, not "
+                     f"'answered' with rows. Nothing proves entitlement is a real gate if the one "
+                     f"case meant to pass does not")
+    if entitled.mode not in MeshCatalogue.MODES:
+        _fail(where, f"an answered read carried mode {entitled.mode!r}, not one of "
+                     f"{list(MeshCatalogue.MODES)}. Every answer says whether it is cut")
+
+    unentitled = call_unentitled()
+    if unentitled.outcome != "empty":
+        _fail(where, f"an initiator NOT entitled to what the fixture holds got "
+                     f"outcome={unentitled.outcome!r}, not 'empty'. Anything but 'empty' (rows, or "
+                     f"a distinguishable failure) lets a caller probe what exists under a grant "
+                     f"that does not cover it")
+
+    absent = call_absent()
+    if absent.outcome != "empty":
+        _fail(where, f"a read for something the fixture never held produced "
+                     f"outcome={absent.outcome!r}, not 'empty' — the ordinary absent case")
+
+    assert_fixture_discriminates(
+        f"{where} entitled vs unentitled", entitled, unentitled, describe=lambda r: r.outcome
+    )
+
+
+def check_mesh_catalogue_lineage_edges_contract(
+    *,
+    call: Callable[[], MeshResult],
+    asked_urns: Collection[str],
+    unasked_urn: str,
+) -> None:
+    """Proves `lineage_edges` reveals nothing the caller did not send: every edge returned has
+    BOTH ends in `asked_urns`.
+
+    The fixture's store holds an edge between two asked URNs AND an edge from an asked URN to
+    `unasked_urn`, which is not asked. `call` is the read with `asked_urns`. An implementation that
+    walks the store's edges without filtering the far end returns the second edge, and the
+    failure names the URN it revealed.
+    """
+    op = "catalogue.lineage_edges"
+    asked = set(asked_urns)
+    if unasked_urn in asked:
+        _fail(op, f"the fixture is unsound: {unasked_urn!r} is in asked_urns, so there is no "
+                  f"unasked URN to reveal")
+
+    result = call()
+    if result.outcome != "answered" or not result.rows:
+        _fail(op, f"the fixture holds an edge between two asked URNs and got "
+                  f"outcome={result.outcome!r} with {len(result.rows)} rows, not 'answered' with "
+                  f"at least one edge")
+    for edge in result.rows:
+        for urn in (edge.upstream, edge.downstream):
+            if urn not in asked:
+                _fail(op, f"revealed {urn!r}, a URN the caller did not send"
+                          f"{' — the very one the fixture planted' if urn == unasked_urn else ''}"
+                          f". An edge is returned only when both ends were asked for")
+
+
+def check_mesh_catalogue_truncation_contract(
+    *,
+    op: str,
+    call_over: Callable[[], MeshResult],
+    call_under: Callable[[], MeshResult],
+) -> None:
+    """Proves a cut answer says so. `call_over` reads where the store holds more than the read can
+    return and must answer with mode `"truncated"`; `call_under` reads where nothing was left
+    behind and must answer with mode `"complete"`. `op` names the method.
+
+    An implementation that cuts at its cap and reports `"complete"` hands a caller a partial list
+    it will treat as the whole; one that always says `"truncated"` makes the mode carry no
+    information.
+    """
+    where = f"catalogue.{op}"
+
+    over = call_over()
+    if over.outcome != "answered":
+        _fail(where, f"the read the fixture built to exceed its cap got "
+                     f"outcome={over.outcome!r}, not 'answered'")
+    if over.mode == "complete":
+        _fail(where, "served a cut answer as complete: the store held more than was returned and "
+                     "the mode said \"complete\"")
+    if over.mode != "truncated":
+        _fail(where, f"a cut answer carried mode {over.mode!r}, not 'truncated'")
+
+    under = call_under()
+    if under.outcome != "answered":
+        _fail(where, f"the read the fixture built to fit under its cap got "
+                     f"outcome={under.outcome!r}, not 'answered'")
+    if under.mode == "truncated":
+        _fail(where, "named a full answer truncated: nothing was left behind and the mode said "
+                     "\"truncated\"")
+    if under.mode != "complete":
+        _fail(where, f"a full answer carried mode {under.mode!r}, not 'complete'")
+
+
+def check_mesh_catalogue_identity_contract(
+    *,
+    op: str,
+    call_as_service: Callable[[], Any],
+    call_as_delegate: Callable[[], Any],
+) -> None:
+    """Proves a catalogue read refuses a service and a delegate by RAISING, the way the read
+    Protocols do (`Initiator.require_person`, as `check_offline` expects of every read): a service
+    raises `ServiceIdentityRefused`, a delegate raises `DelegateIdentityRefused`. Returning any
+    result, `empty` included, is an admission.
+    """
+    where = f"catalogue.{op}"
+
+    for label, call, expected in (
+        ("SERVICE", call_as_service, ServiceIdentityRefused),
+        ("DELEGATE", call_as_delegate, DelegateIdentityRefused),
+    ):
+        try:
+            call()
+        except expected:
+            continue
+        except (ServiceIdentityRefused, DelegateIdentityRefused) as exc:
+            _fail(where, f"refused a {label} identity by raising {type(exc).__name__}, not "
+                         f"{expected.__name__}")
+        else:
+            _fail(where, f"admitted a {label} identity. A catalogue read refuses both a service "
+                         f"and a delegate, because it records provenance only a person can be "
+                         f"asked about")
 
 
 # ── check_graph_writer_write_node_contract, added 2026-10-01 — opens v0.9.6 scope, for Lane 1

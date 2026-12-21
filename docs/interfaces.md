@@ -804,6 +804,101 @@ prospective — it depends on the dag-tools fixture pin, the sandbox digest
 roll, and the `mesh_demo_customers` grant-row mismatch the fin packets
 describe, none of which this section's publication changes.
 
+### `MeshCatalogue` — named reads over the data catalogue, added 2026-12-18
+
+Architect ruling, 2026-12-18: "Catalogue: MeshCatalogue for the 5, declared exceptions for the 3."
+The five are the data reads of invincible-agent's Engine D wrapper
+(`agent_fleet/datahub_wrapper/main.py`). The wrapper becomes the DataHub implementation, and its
+callers use `MeshCatalogueRemoteClient` (`iagent_mesh/catalogue.py`). Converting the wrapper is that
+repo's work. Every URN is opaque: carried and compared, never parsed.
+
+| operation | returns |
+| --- | --- |
+| `resolve_instance(initiator, identifier, *, query="")` | `CatalogueInstance` rows: instances an identifier-shaped token may name (was `/resolve_instance`) |
+| `lineage_edges(initiator, urns)` | `LineageEdge` rows: direct edges between the given URNs only (was `/lineage_edges`) |
+| `lineage_by_platform(initiator, urn, *, platforms=())` | `LineageNode` rows: upstream nodes of `urn`, optionally only on `platforms` (was `/lineage_by_platform`) |
+| `search(initiator, text, *, limit=10)` | `CatalogueAsset` rows, at most `limit` (1 to 100, else `ValueError`) (was `/query_metadata`) |
+| `tools_for(initiator, class_uri)` | `CatalogueTool` rows: registered tools serving an ontology class (was `/find_tools`) |
+
+The rules, each an obligation on the implementation:
+
+- **Identity.** Every method takes `initiator` first and calls `Initiator.require_person`, the rule
+  the other read Protocols use. A service raises `ServiceIdentityRefused`, a delegate raises
+  `DelegateIdentityRefused`.
+- **Entitlement collapses into `outcome="empty"`.** An unentitled read is indistinguishable from "no
+  such thing". The implementation decides entitlement from the initiator. The Protocol takes no
+  grant argument, and in particular no caller-asserted `entitled_domains`: a caller that names its
+  own grants has turned the gate into a suggestion.
+- **Lineage reveals nothing.** `lineage_edges` returns only edges whose both ends are in `urns`. A
+  URN the caller did not send never appears.
+- **Modes.** `MODES = ("complete", "truncated")`. On `answered`, `mode` is one of them; on `empty`,
+  `failed` and `unreachable` it is None. `"truncated"` means the substrate held more than was
+  returned (the search hit `limit`, a resolve page came back full, a lineage walk hit its cap).
+  `lineage_edges` and `tools_for` may always answer `"complete"`.
+
+Each method's outcomes:
+
+`resolve_instance`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more instances matched | one or more, each a :class:`CatalogueInstance` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`lineage_edges`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more edges between the given URNs exist | one or more, each a :class:`LineageEdge` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`lineage_by_platform`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more upstream nodes were found | one or more, each a :class:`LineageNode` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`search`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more assets matched | one or more, each a :class:`CatalogueAsset` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`tools_for`:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| ``answered`` | one or more tools serve the class | one or more, each a :class:`CatalogueTool` | none |
+| ``empty`` | the catalogue was asked and nothing matched, or nothing matched that this initiator is entitled to see | none | none |
+| ``failed`` | the catalogue was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | none | required |
+
+`MeshCatalogueRemoteClient(base_url, client)` satisfies the Protocol over HTTP. It enforces the
+identity rule locally first, so a refused identity never reaches the wire, then POSTs
+`{"initiator": ..., <the method's own arguments by name>}` to `{base_url}/catalogue/<method>` and
+reads the body as a `MeshResult` of the row type. A 502, 503 or 504 is `unreachable`; any other
+non-200 is `failed`; a transport error is `unreachable`; an invalid body is `failed`. The client
+also fails an `answered` result whose `mode` is not in `MODES`, a `lineage_edges` edge naming a URN
+that was not sent, and a `search` that returns more rows than `limit`.
+
+**Why `/catalogue/` is a new prefix.** The wrapper can serve it beside its old routes while callers
+migrate, and a route still answering the old shape cannot be mistaken for one that answers a
+`MeshResult`.
+
+Conformance: `check_mesh_catalogue_entitlement_contract` (run once per method),
+`check_mesh_catalogue_lineage_edges_contract`, `check_mesh_catalogue_truncation_contract` and
+`check_mesh_catalogue_identity_contract`.
+
 ---
 
 ## 4a. The write half
@@ -891,7 +986,38 @@ constant a reader re-derives to compare against.
 | --- | --- | --- |
 | `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)` | **Amended four times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open. |
 | `MeshVectorsWriter` | `write(initiator, *, collection, id, text, domains=(), vector_required=True)`; `write_with_payload(initiator, *, collection, id, text, payload, domains=(), vector_required=True)`; `relocate(initiator, *, collection, id, vector)`; `delete(initiator, *, collection, id)`; `has(initiator, *, collection, id)` | **Two methods on purpose for `write`/`relocate`.** `write` embeds `text` via the injected `Embedder`; `relocate` takes a precomputed vector for migration/backfill only. One method accepting either would make "supply your own vector" a normal-looking parameter on the everyday path. `write_with_payload` joined 2026-12-14: it stores a payload with the object, and each write replaces the whole object. `delete` joined 2026-09-30; `has` joined 2026-10-07, opening v0.9.9 scope, giving this Protocol write/has/delete parity with `MeshGraphWriter`'s trio **in shape**, not in name — see `MeshVectorsWriter`'s own docstring for why it keeps `has` rather than adopting `has_node`'s `_node` suffix: it has no node/edge distinction on the same class to disambiguate against. |
-| `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. |
+| `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)`; `append(initiator, *, graph, iri, triples)`; `replace_properties(initiator, *, graph, iri, predicates, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. `append` and `replace_properties` joined 2026-12-18. |
+
+#### `append`, `replace_properties`, and a service that holds a capability, ruled 2026-12-18
+
+| Method | What it does | Outcomes |
+| --- | --- | --- |
+| `append(initiator, *, graph, iri, triples)` | `INSERT DATA` into `graph`; deletes nothing, so it is the method for append-only records. Empty `triples`, or a bad `graph` or `iri`, is `refused`. | `written`, `refused`, `failed`, `unreachable` |
+| `replace_properties(initiator, *, graph, iri, predicates, triples)` | For each predicate, deletes `<iri> <predicate> ?o` within `graph`, then inserts `triples`, in one update request. Other predicates of `iri` are untouched, which `upsert` (it deletes every triple of the IRI) cannot promise. Refused on empty `predicates` or `triples`, an unsafe predicate IRI, or a bad `graph` or `iri`. The caller's obligation, not parsed: every triple's subject is `iri` and its predicate is in `predicates`. | `written`, `refused`, `failed`, `unreachable` |
+
+**Triple rule** (`append` and `replace_properties` only; `upsert` is untouched). Each element of
+`triples` must be exactly one statement: subject `<iri>`, predicate an IRI ref or `a`, object an
+IRI ref or a quoted literal with optional `^^<datatype>` or `@lang`, then a final `.`. In
+`replace_properties` the predicate must also be one of `predicates` (`a` only when `rdf:type` is
+named). Anything else is `refused`, naming the triple's 0-based index, before identity is
+checked, so a refused input is never recorded. This keeps a triple string such as
+`} } ; CLEAR ALL ; INSERT DATA { GRAPH <g> {` from escaping the GRAPH scope. The rule is the
+shared function `iagent_mesh.writers.jena.check_triple_shape`. The decider's answer must be
+exactly `True`; any other value, including a truthy one, is refused.
+
+**Identity.** `upsert` is unchanged: person or delegate. `append` and `replace_properties` admit a
+person or delegate, or a service when the implementation was configured with a capability for that
+operation, the deployment's decider grants it to `initiator.authz_id or initiator.subject`, and a
+record sink is configured. `JenaOntologyWriter` takes these as `service_capabilities`
+(operation to capability; only the two new operations are valid keys), `capability_granted`
+and `record_write`. A service is refused when no capability is configured, the decider says no,
+the decider raises (fail closed), or there is no sink.
+
+**`WriteRecord`** (`subject`, `kind`, `operation`, `graph`, `iri`, `capability`, `on_behalf_of`) is passed to the
+record sink BEFORE the store is written, naming the writer: the service itself when a service
+writes. `capability` is set exactly when a service was admitted by holding one; `on_behalf_of` is the initiator's own, so a delegate's write records the person it acted for. If the sink raises,
+the call is `refused` and nothing is written. It is an audit record, never part of the result.
+`ONTOLOGY_WRITE_OPERATIONS` names the three operations.
 
 #### `MeshGraphWriter` — identity separate from payload, ruled 2026-09-29
 
@@ -1180,6 +1306,29 @@ both the delete and insert half of the update — so this arm closes a gap in
 the *conformance suite's* coverage, not in the reference writer, which
 `tests/test_jena_writer.py::test_upserts_into_two_different_graphs_never_cross_reference_each_other`
 now also proves directly against the SPARQL body it sends.
+
+#### Three arms, added 2026-12-18: append, replace_properties, service capability
+
+```python
+from iagent_mesh.conformance import (
+    check_ontology_writer_append_contract,
+    check_ontology_writer_replace_properties_contract,
+    check_ontology_writer_service_capability_contract,
+)
+```
+
+- `check_ontology_writer_append_contract`: two appends to one `iri` and graph; after both, the
+  read must hold every pair of each, and an append of a triple that is not one statement of the
+  `iri` must be refused with the graph unchanged. Fails when an append deleted what was there, or its own pairs
+  are missing.
+- `check_ontology_writer_replace_properties_contract`: seed an "other" and an "old" pair, replace
+  the old predicate; a replace carrying a predicate not in `predicates` must be refused with the
+  graph unchanged. Fails when the other pair is gone, the old pair remains, or the new pair is
+  absent.
+- `check_ontology_writer_service_capability_contract`: the capable service is `written`, adds
+  exactly one `WriteRecord` naming the service and the capability, and moves the store write count
+  by one. A service without the capability, with a raising decider, with a decider that returns a non-bool, with no sink, with a raising
+  sink, or calling `upsert`, is `refused` and writes nothing.
 
 ---
 
@@ -1605,6 +1754,7 @@ from iagent_mesh.interfaces import (
     MESH_GRAPH_SERVICE_READS,   # + Initiator.require_person_or_service; MeshGraph's
                                 # ancestors_batch, not_offered, labels_for (2026-12-18)
     MeshGraph, MeshOntology, MeshVectors, MeshArtifacts, MeshData, DataRef,
+    MeshCatalogue,
     ResolveInstanceRequest,
     MESH_COLLECTION_META, CollectionMarker, CorruptCollectionMarker,
     collection_marker, read_collection_marker, marker_predates_collection,
@@ -1622,6 +1772,12 @@ from iagent_mesh.conformance import (
     check_mesh_artifacts_list_by_kind_contract, check_system_of_record_query_contract,
     check_system_of_record_query_independence_contract,
     check_mesh_data_entitlement_contract, check_mesh_data_size_gate_contract,
+    check_mesh_catalogue_entitlement_contract, check_mesh_catalogue_lineage_edges_contract,
+    check_mesh_catalogue_truncation_contract, check_mesh_catalogue_identity_contract,
+)
+from iagent_mesh.catalogue import (
+    CatalogueInstance, LineageEdge, LineageNode, CatalogueAsset, CatalogueTool,
+    MeshCatalogueRemoteClient,
 )
 from iagent_mesh.models import MethodBlock, MethodInput, ToolOutput
 
