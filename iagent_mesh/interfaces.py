@@ -1950,6 +1950,31 @@ class MeshVectorsWriter(Protocol):
         """
 
 
+ONTOLOGY_WRITE_OPERATIONS = ("ontology.upsert", "ontology.append", "ontology.replace_properties")
+"""The operation names a ``MeshOntologyWriter`` answers to, as they appear in refusal details,
+``WriteRecord.operation`` and a writer's ``service_capabilities`` keys (``upsert`` cannot be opened
+to a service, so it is never a valid key there)."""
+
+
+class WriteRecord(BaseModel):
+    """What a writer passes to its record sink before an admitted ``append`` or
+    ``replace_properties`` runs. It names the writer: the service itself when a service writes.
+    ``capability`` is set exactly when a service was admitted by holding one. ``on_behalf_of`` is
+    the initiator's own ``on_behalf_of``, so a delegate's write records the person it acted for
+    (provenance, never a gate input). It is an audit record, never part of the result.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    subject: str
+    kind: Literal["person", "service", "delegate"]
+    operation: str
+    graph: str
+    iri: str
+    capability: Optional[str] = None
+    on_behalf_of: Optional[str] = None
+
+
 @runtime_checkable
 class MeshOntologyWriter(Protocol):
     """Named writes over the RDF store, GRAPH-scoped by construction. Ruled 2026-09-27 to close
@@ -1963,6 +1988,21 @@ class MeshOntologyWriter(Protocol):
     a read can legitimately mean "anywhere within scope"; a write choosing "anywhere" is precisely
     the unscoped default-graph insert this Protocol exists to make impossible to express, so the
     asymmetry with the read Protocol's optional `graph` is deliberate, not an inconsistency.
+
+    **Identity rule, ruled 2026-12-18.** `upsert`: person or delegate only, unchanged.
+    `append` and `replace_properties`: person or delegate, or a service under three conditions:
+    (1) the implementation was configured with a capability for that operation; (2) the
+    deployment's decider grants that capability to the service's identity, which is
+    ``initiator.authz_id or initiator.subject``; (3) a record sink is configured.
+
+    Every admitted call to these two methods is passed to the record sink as a
+    :class:`WriteRecord` BEFORE the store is written. If the sink raises, the call is `refused`
+    and nothing is written, so no write happens unrecorded. A person's or delegate's call is
+    recorded too when a sink is configured; with no sink it proceeds.
+
+    A service is refused, with a detail naming the operation and the capability, when any of
+    these holds: no capability is configured for the operation; the decider says no; the decider
+    raises (fail closed; the detail names the exception type); there is no sink.
     """
 
     def upsert(
@@ -1975,4 +2015,53 @@ class MeshOntologyWriter(Protocol):
         Person or delegate only. An implementation must refuse (never silently default) an empty
         ``graph`` — see :meth:`Initiator.require_person_or_delegate` for the identity boundary and
         the reference implementation for the refusal shape on an unscoped request.
+        """
+
+    def append(
+        self, initiator: Initiator, *, graph: str, iri: str, triples: Sequence[str]
+    ) -> MeshWriteResult:
+        """Insert ``triples`` into ``graph``, GRAPH-scoped. Deletes nothing, which makes this the
+        method for append-only records. Ruled 2026-12-18.
+
+        Identity: person or delegate, or a service that passes the capability rule in the
+        class docstring. An empty or malformed ``graph`` or ``iri``, and empty ``triples``, are
+        ``refused``.
+
+        Each element of ``triples`` must be exactly ONE statement whose subject is ``<iri>``: a
+        predicate that is an IRI ref (or ``a``), an object that is an IRI ref or a quoted literal
+        with optional ``^^<datatype>`` or ``@lang``, then a final ``.``. Anything else is
+        `refused`, naming the 0-based index of the triple; this is checked before identity, so a
+        refused input is never recorded. (`upsert` does not apply this rule.)
+
+        | outcome       | when                                                           |
+        |---------------|----------------------------------------------------------------|
+        | `written`     | the store accepted the insert                                  |
+        | `refused`     | identity not admitted, record sink raised, or input is bad     |
+        | `failed`      | the store answered with an error                               |
+        | `unreachable` | transport error, or the store answered 502, 503 or 504        |
+        """
+
+    def replace_properties(
+        self, initiator: Initiator, *, graph: str, iri: str,
+        predicates: Sequence[str], triples: Sequence[str],
+    ) -> MeshWriteResult:
+        """For each predicate in ``predicates``, delete ``<iri> <predicate> ?o`` within
+        ``graph``, then insert ``triples`` into ``graph``, both halves in ONE update request.
+        Triples of ``iri`` with any other predicate are untouched; that is the difference from
+        :meth:`upsert`, which deletes every triple of the IRI. Ruled 2026-12-18.
+
+        The caller's obligation, stated and not parsed: every triple's subject is ``iri`` and its
+        predicate is in ``predicates``. Refused when ``predicates`` or ``triples`` is empty, any
+        predicate is not a safe absolute IRI, or ``graph`` or ``iri`` is bad. Identity as for
+        :meth:`append`.
+
+        Each triple must follow the :meth:`append` shape rule, and its predicate must also be one
+        of ``predicates`` (``a`` only when ``rdf:type`` is named); otherwise `refused`.
+
+        | outcome       | when                                                           |
+        |---------------|----------------------------------------------------------------|
+        | `written`     | the store accepted the update                                  |
+        | `refused`     | identity not admitted, record sink raised, or input is bad     |
+        | `failed`      | the store answered with an error                               |
+        | `unreachable` | transport error, or the store answered 502, 503 or 504        |
         """

@@ -9,6 +9,12 @@ version field — it stays at the value it forked from until a release ceremony 
 ## Unreleased — no version assigned
 
 ### Added
+- `MeshOntologyWriter.append` inserts triples into a graph and deletes nothing, for append-only records.
+- `MeshOntologyWriter.replace_properties` deletes the IRI's triples for the predicates it is given and inserts new ones in one update, so the IRI's other triples in the graph stay.
+- `append` and `replace_properties` refuse any triple that is not one statement with the IRI as subject, and `replace_properties` also refuses a predicate it was not given, so a triple string cannot escape the GRAPH scope; `upsert` is unchanged.
+- A service that holds the declared capability may `append` and `replace_properties`, and is recorded as the writer; `upsert` stays closed to services, and a decider must answer exactly `True`. `WriteRecord.on_behalf_of` records the person a delegate acted for. `JenaOntologyWriter` takes `service_capabilities`, `capability_granted` and `record_write` for this.
+- `WriteRecord` and `ONTOLOGY_WRITE_OPERATIONS`, exported from the package root: the record a writer passes to its sink before an admitted write, and the three operation names.
+- `check_ontology_writer_append_contract`, `check_ontology_writer_replace_properties_contract` and `check_ontology_writer_service_capability_contract`, the conformance arms for the new methods and the service rule, exported from the package root.
 - `MeshCatalogue`, the Protocol for the five data reads of Engine D's DataHub wrapper: `resolve_instance`, `lineage_edges`, `lineage_by_platform`, `search` and `tools_for`. It takes no grant argument, an unentitled read is `empty`, and `lineage_edges` returns only edges between the URNs it was given. Per the architect's ruling of 2026-12-18.
 - `CatalogueInstance`, `LineageEdge`, `LineageNode`, `CatalogueAsset` and `CatalogueTool`, the row models `MeshCatalogue` returns, exported from the package root.
 - `MeshCatalogueRemoteClient`, which reads a `MeshCatalogue` over HTTP at `{base_url}/catalogue/<method>`, refuses a service or delegate before anything is sent, and fails a result that reveals a URN that was not asked for or exceeds `limit`.
