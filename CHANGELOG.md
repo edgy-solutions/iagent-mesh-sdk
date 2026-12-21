@@ -6,9 +6,25 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## Unreleased
+## Unreleased — no version assigned
 
 ### Added
+- `MeshOntologyWriter.append` inserts triples into a graph and deletes nothing, for append-only records.
+- `MeshOntologyWriter.replace_properties` deletes the IRI's triples for the predicates it is given and inserts new ones in one update, so the IRI's other triples in the graph stay.
+- `append` and `replace_properties` refuse any triple that is not one statement with the IRI as subject, and `replace_properties` also refuses a predicate it was not given, so a triple string cannot escape the GRAPH scope; `upsert` is unchanged.
+- A service that holds the declared capability may `append` and `replace_properties`, and is recorded as the writer; `upsert` stays closed to services, and a decider must answer exactly `True`. `WriteRecord.on_behalf_of` records the person a delegate acted for. `JenaOntologyWriter` takes `service_capabilities`, `capability_granted` and `record_write` for this.
+- `WriteRecord` and `ONTOLOGY_WRITE_OPERATIONS`, exported from the package root: the record a writer passes to its sink before an admitted write, and the three operation names.
+- `check_ontology_writer_append_contract`, `check_ontology_writer_replace_properties_contract` and `check_ontology_writer_service_capability_contract`, the conformance arms for the new methods and the service rule, exported from the package root.
+- `MeshCatalogue`, the Protocol for the five data reads of Engine D's DataHub wrapper: `resolve_instance`, `lineage_edges`, `lineage_by_platform`, `search` and `tools_for`. It takes no grant argument, an unentitled read is `empty`, and `lineage_edges` returns only edges between the URNs it was given. Per the architect's ruling of 2026-12-18.
+- `CatalogueInstance`, `LineageEdge`, `LineageNode`, `CatalogueAsset` and `CatalogueTool`, the row models `MeshCatalogue` returns, exported from the package root.
+- `MeshCatalogueRemoteClient`, which reads a `MeshCatalogue` over HTTP at `{base_url}/catalogue/<method>`, refuses a service or delegate before anything is sent, and fails a result that reveals a URN that was not asked for or exceeds `limit`.
+- `check_mesh_catalogue_entitlement_contract`, `check_mesh_catalogue_lineage_edges_contract`, `check_mesh_catalogue_truncation_contract` and `check_mesh_catalogue_identity_contract`, the conformance arms for `MeshCatalogue`, exported from the package root.
+- `MeshGraph`'s schema reads admit a service identity (ruled 2026-12-18). The new `Initiator.require_person_or_service` admits a person or a service and refuses a delegate. The seven reads are named in `MESH_GRAPH_SERVICE_READS`, exported from the package root: `registry`, `providers_for`, `classes_with_a_verb`, `ancestors`, `ancestors_batch`, `not_offered` and `labels_for`. Every other `MeshGraph` read stays person-only.
+- Three new `MeshGraph` operations: `ancestors_batch` (the `subClassOf` chain for many IRIs in one read), `not_offered` (verb IRIs registered with `offered = false`) and `labels_for` (labels of `OntologyClass` nodes). A non-class IRI or URI yields no row and is never echoed. `Neo4jGraph` does not implement them yet. The deprecated `MeshGraphRemoteClient` passes them through.
+- `MeshGraph` is `runtime_checkable`, so an implementation that lacks `ancestors_batch`, `not_offered` and `labels_for` stops passing `isinstance(x, MeshGraph)`. A consumer that moves its pin to a release with this change must add the three methods in that same change.
+- `id_namespaces` on `providers_for` rows, and the row shape declared in the docstring and `docs/interfaces.md`.
+- `check_offline` takes `service_admitted`. Each listed name must answer a service with a `MeshResult` and refuse a delegate with `DelegateIdentityRefused`; a name that is not an operation, or not one of the seven, fails. The default keeps today's behaviour.
+- `check_mesh_graph_service_read_reveals_no_instance`, the conformance arm proving a service read returns no instance identifier, by substring over every string in every row. Exported from the package root.
 - `MeshGraphExplore` is the draft governed query path: four model-facing graph reads (`discover`, `traverse`, `fetch_content`, `count_accessible`) that gate every entity before the answer is built, a declared `RESULT_CAP` with `ExplorePage` saying when a result was cut short, and `check_graph_explore_contract` to prove an implementation keeps the three conditions.
 - `MeshGraphRouteReads` is the code-only sibling for route code, closing gaps G1 to G6: properties to match and order by are declared per label, closure depths are declared per relationship so a caller never passes one, a continuation cursor is opaque and bound to the initiator and the query and is refused with `CursorRefused` otherwise, and `has_neighbours` checks a bounded batch of starts one hop out. It adds `RoutePage`, `ClosureStep`, `NeighbourCheck` and `check_graph_route_reads_contract`.
 

@@ -116,6 +116,9 @@ _ANSWERED = lambda: MeshResult.answered([{"id": "x"}])       # noqa: E731
 PROSE = {
     "MeshGraph.providers_for": {"unreachable": _UNREACHABLE},
     "MeshGraph.classes_with_a_verb": {"failed": _FAILED},
+    # added 2026-12-18: the docstring names empty, failed and unreachable for `not_offered`
+    "MeshGraph.not_offered": {"empty": MeshResult.empty, "failed": _FAILED,
+                              "unreachable": _UNREACHABLE},
     "MeshOntology.ask": {"empty": MeshResult.empty},
     "MeshArtifacts.get": {"empty": MeshResult.empty},
     "MeshArtifacts.list_by_kind": {"empty": MeshResult.empty},
@@ -136,6 +139,8 @@ def test_the_reads_were_found():
     assert set(TABLED) == {
         "MeshGraph.store_answers", "MeshVectors.store_answers",
         "MeshVectors.fields", "MeshVectors.collection_present",
+        "MeshCatalogue.resolve_instance", "MeshCatalogue.lineage_edges",
+        "MeshCatalogue.lineage_by_platform", "MeshCatalogue.search", "MeshCatalogue.tools_for",
         "MeshGraphExplore.discover", "MeshGraphExplore.traverse",
         "MeshGraphExplore.fetch_content", "MeshGraphExplore.count_accessible",
         "MeshGraphRouteReads.find", "MeshGraphRouteReads.closure",
@@ -160,7 +165,7 @@ def test_the_doc_and_the_docstrings_promise_the_same_outcomes():
         return [(r["outcome"].strip("`"), r["when"], r["rows"] == "none", r["detail"]) for r in rows]
 
     doc = [shape(t) for t in _tables(_DOC.read_text(encoding="utf-8"))]
-    assert len(doc) == 10
+    assert len(doc) == 15
     for name, rows in TABLED.items():
         assert shape(rows) in doc, f"{name}: docs/interfaces.md does not carry this table"
 

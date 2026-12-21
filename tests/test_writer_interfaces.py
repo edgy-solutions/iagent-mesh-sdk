@@ -102,6 +102,9 @@ def test_the_read_interfaces_gained_NO_new_method():
         "registry", "providers_for", "classes_with_a_verb", "data_assets_for",
         "edge", "path", "operable_subjects", "verbs_for", "ancestors", "is_safety_critical",
         "store_answers", "close",
+        # AMENDED 2026-12-18, architect ruling (graph read part (a)): three schema reads joined
+        # MeshGraph. Each is a read; none writes.
+        "ancestors_batch", "not_offered", "labels_for",
     }
     assert {n for n in dir(MeshOntology) if not n.startswith("_") and n != "MODES"} == {"ask", "construct"}
     assert {n for n in dir(MeshVectors) if not n.startswith("_") and n != "MODES"} == {
@@ -138,6 +141,14 @@ def test_MeshOntologyWriter_requires_graph_not_optional():
     assert sig.parameters["graph"].default is inspect.Parameter.empty, (
         "graph must be REQUIRED on the writer — an optional graph reopens the unscoped-write path"
     )
+
+
+def test_MeshOntologyWriter_method_set():
+    """AMENDED 2026-12-18, on the architect's ruling: `append` joined `upsert` as the
+    insert-only method, and `replace_properties` as the per-predicate replace that does not wipe
+    the IRI's other triples. A service holding a declared capability may call those two."""
+    names = {n for n in dir(MeshOntologyWriter) if not n.startswith("_")}
+    assert names == {"upsert", "append", "replace_properties"}
 
 
 def test_MeshVectorsWriter_declares_write_and_relocate_as_SEPARATE_methods():
