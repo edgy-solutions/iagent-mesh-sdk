@@ -141,12 +141,20 @@ convention) and the implementation MUST call `initiator.require_person("graph.ex
 the same gate `MeshGraph`'s other read verbs that need a person already use — refusing a
 `service`-kind initiator the same way, with the same exception
 (`ServiceIdentityRefused`/`DelegateIdentityRefused`), rather than accepting `neo4j_expert`'s own
-service identity as a stand-in for the human who asked it a question. **A delegate is admitted**
-(the write boundary's `require_person_or_delegate` is the wrong gate here — this is a read, and
-`MeshGraph`'s existing read-boundary convention is person-only; worth flagging if a scheduled or
-lane-driven caller needs delegate access to this path later, but not assumed here).
+service identity as a stand-in for the human who asked it a question. **A delegate is refused**,
+with `DelegateIdentityRefused`: the write boundary's `require_person_or_delegate` is the wrong
+gate here, because this is a read and `MeshGraph`'s read boundary is person-only.
+
+**Ruled 2026-12-14 by the architect:** `require_person` stands, and a delegate is refused on the
+governed query path. An earlier draft of this section also said "a delegate is admitted"; that
+sentence is struck. Delegate access can return only once a verified token exchange exists and the
+architect rules on it. An asserted on-behalf-of is never enough.
 
 ## 4. Read-only transaction mode and result/complexity caps (unchanged from the sketch)
+
+**Result caps, ruled 2026-12-14 by the architect:** the interface sets no number; the engine's
+owner does. It does require that an implementation declares its cap (`RESULT_CAP`) and that a
+result says when it was cut short and by how much (`ExplorePage.cut_short_by`).
 
 Carried forward as approved:
 
@@ -211,3 +219,11 @@ guarantee from the implementation.
 - Whether `bff-orchestrator`'s ad-hoc Cypher reads (noted in the per-engine gap table) are also a
   `MeshGraphExplore` consumer or need their own path — out of scope for `neo4j_expert`'s
   conversion, named so it isn't lost.
+
+## 7. Route reads (G1–G6), ruled 2026-12-18
+
+The architect ruled #29 with gaps G1 to G6 closed on a code-only sibling Protocol,
+`MeshGraphRouteReads`: G3 depth declared per relationship, branches ending at gated nodes; G5 the
+cursor opaque and bound to the initiator; G6 each start gated; and a conformance defect per gap.
+#29's four model-facing operations stay as they are, and the sibling is never in a model's
+catalogue. See `iagent_mesh.interfaces.MeshGraphRouteReads` and `docs/interfaces.md` section 11.

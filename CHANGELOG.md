@@ -25,6 +25,8 @@ version field — it stays at the value it forked from until a release ceremony 
 - `id_namespaces` on `providers_for` rows, and the row shape declared in the docstring and `docs/interfaces.md`.
 - `check_offline` takes `service_admitted`. Each listed name must answer a service with a `MeshResult` and refuse a delegate with `DelegateIdentityRefused`; a name that is not an operation, or not one of the seven, fails. The default keeps today's behaviour.
 - `check_mesh_graph_service_read_reveals_no_instance`, the conformance arm proving a service read returns no instance identifier, by substring over every string in every row. Exported from the package root.
+- `MeshGraphExplore` is the draft governed query path: four model-facing graph reads (`discover`, `traverse`, `fetch_content`, `count_accessible`) that gate every entity before the answer is built, a declared `RESULT_CAP` with `ExplorePage` saying when a result was cut short, and `check_graph_explore_contract` to prove an implementation keeps the three conditions.
+- `MeshGraphRouteReads` is the code-only sibling for route code, closing gaps G1 to G6: properties to match and order by are declared per label, closure depths are declared per relationship so a caller never passes one, a continuation cursor is opaque and bound to the initiator and the query and is refused with `CursorRefused` otherwise, and `has_neighbours` checks a bounded batch of starts one hop out. It adds `RoutePage`, `ClosureStep`, `NeighbourCheck` and `check_graph_route_reads_contract`.
 
 ## 0.9.33 — released 2026-12-18
 
