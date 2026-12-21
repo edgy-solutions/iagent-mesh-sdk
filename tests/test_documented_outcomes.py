@@ -96,6 +96,9 @@ _ANSWERED = lambda: MeshResult.answered([{"id": "x"}])       # noqa: E731
 PROSE = {
     "MeshGraph.providers_for": {"unreachable": _UNREACHABLE},
     "MeshGraph.classes_with_a_verb": {"failed": _FAILED},
+    # added 2026-12-18: the docstring names empty, failed and unreachable for `not_offered`
+    "MeshGraph.not_offered": {"empty": MeshResult.empty, "failed": _FAILED,
+                              "unreachable": _UNREACHABLE},
     "MeshOntology.ask": {"empty": MeshResult.empty},
     "MeshArtifacts.get": {"empty": MeshResult.empty},
     "MeshArtifacts.list_by_kind": {"empty": MeshResult.empty},

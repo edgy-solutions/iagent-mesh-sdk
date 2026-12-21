@@ -138,6 +138,22 @@ exactly how `"delegate"` would have slipped through the old body.
 Implementations enforce this by calling `initiator.require_person(operation)` as
 their first line — see [§6](#6-implementing-an-interface).
 
+**The 2026-12-18 exception: seven schema reads admit a service.** The architect ruled
+that `MeshGraph`'s schema-only reads may run under a service identity, through
+`initiator.require_person_or_service(operation)`. A person or a service is admitted
+and a **delegate is refused** (`DelegateIdentityRefused`): a delegate acts under its own
+grants, and a schema read is not among them. The seven are named in
+`MESH_GRAPH_SERVICE_READS`: `registry`, `providers_for`, `classes_with_a_verb`,
+`ancestors`, `ancestors_batch`, `not_offered` and `labels_for`.
+
+Why a service may make them: the answer does not depend on who asks. They read
+`OntologyClass` nodes and the verb edges between them, never instance data, and the
+service-identity callers fill process-wide caches that every caller shares, so a
+person argument there would be decorative. **Every other read stays person-only**
+(`data_assets_for`, `edge`, `path`, `operable_subjects`, `verbs_for`,
+`is_safety_critical`, and every read on the other interfaces), and writes stay
+`require_person_or_delegate`.
+
 ---
 
 ## 3. What comes back: `MeshResult`
@@ -247,18 +263,36 @@ would mint a surface whose only caller does not exist.
 
 | Operation | Returns |
 | --- | --- |
-| `registry(initiator)` | Which personas and domains are active |
-| `providers_for(initiator, verb)` | Engines registered as providers of `verb` |
-| `classes_with_a_verb(initiator, domains, *, include_referents=False)` | Classes carrying a verb in these domains — the productive-option gate |
+| `registry(initiator)` † | Which personas and domains are active |
+| `providers_for(initiator, verb)` † | Engines registered as providers of `verb` |
+| `classes_with_a_verb(initiator, domains, *, include_referents=False)` † | Classes carrying a verb in these domains — the productive-option gate |
 | `data_assets_for(initiator, iri)` | Physical dataset URNs behind an ontology IRI |
 | `edge(initiator, subject, verb)` | One predicate edge, cheapest by cost class |
 | `path(initiator, start, end, *, cost_classes)` | Shortest composition within the allowed cost classes |
 | `operable_subjects(initiator, domain)` | Classes with at least one registered verb, domain-scoped and **visibility-filtered for this initiator** |
 | `verbs_for(initiator, subject, *, max_hops)` | Predicates that can operate on `subject`, walking the ancestor chain |
-| `ancestors(initiator, iri, *, max_hops)` | The `subClassOf` chain |
+| `ancestors(initiator, iri, *, max_hops)` † | The `subClassOf` chain |
+| `ancestors_batch(initiator, iris, *, max_hops)` † | The `subClassOf` chain for many IRIs in one read. Rows `{"iri", "chain"}`; a non-class IRI yields no row; empty `iris` is a `ValueError`. Added 2026-12-18 |
+| `not_offered(initiator)` † | Verb IRIs registered with `offered = false`, rows `{"verb_iri"}`. `empty` means nothing is withheld; `failed`/`unreachable` means unread and the caller offers everything. Added 2026-12-18 |
+| `labels_for(initiator, uris)` † | Labels of `OntologyClass` nodes, rows `{"uri", "label"}`; a non-class URI or an unlabelled class yields no row; empty `uris` is a `ValueError`. Added 2026-12-18 |
 | `is_safety_critical(initiator, *, mpn, domain)` | Is this part number safety-critical in this domain? Added 0.9.13, TYPE-ONLY — no implementation, no producer wired |
 | `store_answers()` | Does the store itself answer right now? No `initiator` — a liveness probe of the infrastructure, not a read on anyone's behalf. `answered` with one acknowledgement row, or `unreachable`. Added 0.9.30, corrected 0.9.31 |
 | `close()` | Best-effort shutdown of whatever connection this instance holds. No `initiator`, returns `None` — a lifecycle action, not a read. Added 0.9.30 |
+
+**Who may call.** † marks the seven schema reads, named in `MESH_GRAPH_SERVICE_READS`
+(ruled 2026-12-18): they call `require_person_or_service`, so a person or a service may
+make them and a delegate is refused. The unmarked reads call `require_person` and stay
+person-only.
+
+**`providers_for` row shape:**
+
+| field | meaning |
+|---|---|
+| `endpoint_url` | where the provider is called |
+| `provider` | the registering engine |
+| `timeout_s` | its declared timeout, or `None` |
+| `domains` | the domains it is scoped to; empty means domain-agnostic |
+| `id_namespaces` | the identifier namespaces it resolves, or `None` when it declared none. Added 2026-12-18; the instance-resolver discovery reads it |
 
 Two dispositions worth knowing as a caller:
 
@@ -274,7 +308,7 @@ Two dispositions worth knowing as a caller:
 
 #### Worked examples (surveyed 2026-10-07): none exist yet — stated honestly rather than omitted
 
-Every one of the 9 methods above is implemented, by one class: `Neo4jGraph`
+Every one of the nine methods that existed before 2026-12-18 is implemented, by one class: `Neo4jGraph`
 (`agent_fleet/ontology_service/mesh_graph.py`, lines 193-349 — `ancestors` 193,
 `verbs_for` 209, `classes_with_a_verb` 237, `operable_subjects` 279, `edge` 287,
 `path` 306, `providers_for` 327, `data_assets_for` 339, `registry` 344). But
@@ -288,7 +322,8 @@ those same test files.
 This is a different state from `MeshOntologyWriter.upsert` below, which has
 neither an implementation nor a caller — `MeshGraph` has a real implementation,
 proven against by its own conformance arm, that nothing in production has
-wired up yet. Whatever engine calls `MeshGraph` in a running deployment, if one
+wired up yet. The three operations added 2026-12-18 (`ancestors_batch`, `not_offered`,
+`labels_for`) are **not yet implemented** by `Neo4jGraph`. Whatever engine calls `MeshGraph` in a running deployment, if one
 exists, is not in the one sibling repo this survey covers — stated here as a
 limit of the survey, not as proof no such caller exists anywhere.
 
@@ -890,7 +925,9 @@ from iagent_mesh import (
 
 ### The write boundary is wider than the read boundary
 
-Every read refuses everything but a person: `initiator.require_person(op)`. A
+Every read refuses everything but a person: `initiator.require_person(op)`, except
+the seven `MeshGraph` schema reads in `MESH_GRAPH_SERVICE_READS`, which also admit a
+service (`require_person_or_service`, ruled 2026-12-18; a delegate is still refused). A
 write admits a **person or a delegate**, refusing only a bare service:
 
 ```python
@@ -1489,6 +1526,7 @@ Four obligations, all of which conformance checks:
 
 ```python
 from iagent_mesh.conformance import check_offline
+from iagent_mesh.interfaces import MESH_GRAPH_SERVICE_READS
 
 check_offline(
     impl,
@@ -1499,8 +1537,34 @@ check_offline(
         # ... every operation you implement
     ],
     declared_modes=impl.MODES,
+    # MeshGraph only: the seven schema reads admit a service and refuse a delegate
+    # (ruled 2026-12-18). Leave it out for every other interface.
+    service_admitted=MESH_GRAPH_SERVICE_READS,
 )
 ```
+
+A name in `service_admitted` that is not one of `operations`, or not one of the seven,
+fails the arm.
+
+For a `MeshGraph`, also run the reveal arm, which proves a service read answers from
+schema only. Pass instance identifiers the fixture store really holds, use some of them
+as arguments to `labels_for` and `ancestors_batch`, and give it a read that shows they
+are in the store:
+
+```python
+check_mesh_graph_service_read_reveals_no_instance(
+    operations={
+        "registry": lambda who: impl.registry(who),
+        # ... all seven names in MESH_GRAPH_SERVICE_READS
+        "labels_for": lambda who: impl.labels_for(who, ["mesh:Document", "urn:inst:widget-7"]),
+    },
+    instance_identifiers=["urn:inst:widget-7"],
+    call_instances_present=lambda: impl.data_assets_for(person, "mesh:Document"),
+)
+```
+
+Every string in every row is scanned by substring, so an identifier written inside a label
+is caught.
 
 You supply the `(name, call)` pairs because only you know what arguments your
 operations need. **A suite over an empty list passes everything** — `check_offline`
@@ -1615,7 +1679,9 @@ If you need something the Protocols do not offer, **add a named operation** — 
 not add a query passthrough and do not reach around the interface. A new operation
 must:
 
-- take `initiator` as its first argument and refuse a service identity;
+- take `initiator` as its first argument and refuse a service identity, unless the
+  architect has ruled it a schema read (only the seven in `MESH_GRAPH_SERVICE_READS`
+  today);
 - return `MeshResult`, with the four states meaning what they mean here;
 - declare any `mode` it can emit in its interface's `MODES`;
 - be derived from a real caller. The existing operations are a census of what
@@ -1685,6 +1751,8 @@ was deployed.
 ```python
 from iagent_mesh.interfaces import (
     Initiator, ServiceIdentityRefused, DelegateIdentityRefused,
+    MESH_GRAPH_SERVICE_READS,   # + Initiator.require_person_or_service; MeshGraph's
+                                # ancestors_batch, not_offered, labels_for (2026-12-18)
     MeshGraph, MeshOntology, MeshVectors, MeshArtifacts, MeshData, DataRef,
     MeshCatalogue,
     ResolveInstanceRequest,
@@ -1696,7 +1764,8 @@ from iagent_mesh.results import (
     MeshResult, Outcome, OUTCOMES, AmbiguousResultTruth, ResultNotAnswered,
 )
 from iagent_mesh.conformance import (
-    check_offline, check_live, check_embedding_contract, check_writer_marker,
+    check_offline, check_live, check_mesh_graph_service_read_reveals_no_instance,
+    check_embedding_contract, check_writer_marker,
     check_ontology_contract, assert_fixture_discriminates, ConformanceFailure,
     check_writer_offline, check_ontology_writer_contract,
     check_vectors_writer_has_contract, check_mesh_artifacts_entitlement_contract,

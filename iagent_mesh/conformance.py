@@ -32,6 +32,7 @@ from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Seque
 from .ingest import ArtifactRevision
 from .interfaces import (
     MESH_COLLECTION_META,
+    MESH_GRAPH_SERVICE_READS,
     CorruptCollectionMarker,
     DelegateIdentityRefused,
     Initiator,
@@ -50,6 +51,7 @@ __all__ = [
     "ConformanceFailure",
     "assert_fixture_discriminates",
     "check_offline",
+    "check_mesh_graph_service_read_reveals_no_instance",
     "check_live",
     "check_ontology_contract",
     "check_writer_offline",
@@ -117,12 +119,21 @@ def check_offline(
     *,
     operations: Sequence[tuple[str, Callable[[Initiator], MeshResult]]],
     declared_modes: Sequence[str] = (),
+    service_admitted: Collection[str] = (),
 ) -> None:
     """Properties provable with no substrate. ALWAYS RUN THIS.
 
     ``operations`` is a list of ``(name, call)`` pairs where ``call`` takes an initiator and
     invokes one operation — the implementer supplies them because only they know the arguments
     their operations need.
+
+    ``service_admitted`` names the operations that admit a service identity, ruled 2026-12-18
+    for the ``MeshGraph`` schema reads in ``MESH_GRAPH_SERVICE_READS`` and no others. The default
+    (empty) keeps the arm exactly as it was: every operation refuses a service. For each name
+    listed, the arm instead requires that a service is answered with a ``MeshResult`` and that a
+    DELEGATE is refused with ``DelegateIdentityRefused`` (not ``ServiceIdentityRefused``, which
+    would name the wrong condition). A name that is not one of ``operations``, or not one of the
+    2026-12-18 schema reads, fails, so a typo cannot silently skip the check.
     """
     if not operations:
         # A SUITE OVER NOTHING PASSES EVERYTHING. The likeliest way an implementer satisfies
@@ -137,19 +148,54 @@ def check_offline(
     # nothing for the refusal arm to detect.
     assert_fixture_discriminates("initiator kinds", person, service, describe=lambda i: i.kind)
 
+    admitted = set(service_admitted)
+    delegate = Initiator(
+        subject="conformance-delegate", kind="delegate", on_behalf_of="conformance-person"
+    )
+    op_names = {n for n, _ in operations}
+    for stray in sorted(admitted - op_names):
+        _fail("check_offline", f"service_admitted names {stray!r}, which is not one of the "
+                               f"operations supplied — a typo here would silently skip the check")
+    for bad in sorted(admitted - set(MESH_GRAPH_SERVICE_READS)):
+        _fail(bad, "is not a 2026-12-18 schema read, and only those may admit a service "
+                   f"({list(MESH_GRAPH_SERVICE_READS)})")
+
     for name, call in operations:
-        # ── identity is an argument, and a service identity is refused at the boundary ──
-        try:
-            call(service)
-        except ServiceIdentityRefused:
-            pass
-        except NotImplementedError:
-            _fail(name, "not implemented — an operation on a declared interface must answer or "
-                        "refuse, never be absent")
+        if name in admitted:
+            # ── a schema read admits a service and refuses a delegate ──
+            try:
+                served = call(service)
+            except ServiceIdentityRefused:
+                _fail(name, "listed as service-admitted but refused a service. The 2026-12-18 "
+                            "ruling admits a service on schema reads")
+            except NotImplementedError:
+                _fail(name, "not implemented — an operation on a declared interface must answer "
+                            "or refuse, never be absent")
+            if not isinstance(served, MeshResult):
+                _fail(name, f"returned {type(served).__name__} to a service, not MeshResult")
+            try:
+                call(delegate)
+            except DelegateIdentityRefused:
+                pass
+            except ServiceIdentityRefused:
+                _fail(name, "refused a delegate with ServiceIdentityRefused, which names the "
+                            "wrong condition; a delegate is refused with DelegateIdentityRefused")
+            else:
+                _fail(name, "accepted a DELEGATE identity. A delegate's own grants govern what "
+                            "it may invoke and a schema read is not among them")
         else:
-            _fail(name, "accepted a SERVICE identity. Every operation takes the initiator and "
-                        "refuses a service, because a read attributed to a service records "
-                        "provenance no person can be asked about")
+            # ── identity is an argument, and a service identity is refused at the boundary ──
+            try:
+                call(service)
+            except ServiceIdentityRefused:
+                pass
+            except NotImplementedError:
+                _fail(name, "not implemented — an operation on a declared interface must answer "
+                            "or refuse, never be absent")
+            else:
+                _fail(name, "accepted a SERVICE identity. Every operation takes the initiator "
+                            "and refuses a service, because a read attributed to a service "
+                            "records provenance no person can be asked about")
 
         # ── every operation returns the shared result type ──
         out = call(person)
@@ -162,6 +208,88 @@ def check_offline(
             _fail(name, f"emitted mode {out.mode!r}, which this interface does not declare "
                         f"({list(declared_modes)}). A mode a consumer cannot anticipate is a "
                         f"mode nobody can match")
+
+
+def _strings_in(value: Any):
+    """Every ``str`` in a nested value: dict keys and values, list, tuple, set, frozenset."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for k, v in value.items():
+            yield from _strings_in(k)
+            yield from _strings_in(v)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for v in value:
+            yield from _strings_in(v)
+
+
+def check_mesh_graph_service_read_reveals_no_instance(
+    *,
+    operations: Mapping[str, Callable[[Initiator], MeshResult]],
+    instance_identifiers: Collection[str],
+    call_instances_present: Callable[[], MeshResult],
+) -> None:
+    """A service-identity schema read answers from schema only: no instance identifier appears.
+
+    ``operations`` maps each of the seven ``MESH_GRAPH_SERVICE_READS`` names to a call taking an
+    initiator; the keys must equal that set exactly, because an implementation of the Protocol
+    implements all seven and a partial list is how the arm gets skipped.
+
+    ``instance_identifiers`` are instance identifiers the fixture store really holds. The
+    fixture calls for ``labels_for`` and ``ancestors_batch`` should pass some of them in as
+    arguments, mixed with class IRIs, so an implementation that echoes its input is caught.
+
+    ``call_instances_present`` is a read the fixture author supplies (a person-only read, or a
+    raw fixture accessor wrapped in a ``MeshResult``) that proves at least one of
+    ``instance_identifiers`` is in the store. An arm over a store with no instances passes
+    against the defect it tests for, so the fixture is refused when it shows none.
+
+    Every row of every service read is scanned deeply, and by SUBSTRING, so an identifier written
+    inside a label or inside a JSON string such as ``slots`` is caught.
+    """
+    arm = "check_mesh_graph_service_read_reveals_no_instance"
+    expected = set(MESH_GRAPH_SERVICE_READS)
+    given = set(operations)
+    if given != expected:
+        _fail(arm, f"operations must be exactly the seven schema reads; missing "
+                   f"{sorted(expected - given)}, extra {sorted(given - expected)}")
+    ids = list(instance_identifiers)
+    if not ids:
+        _fail(arm, "instance_identifiers is empty — a store with no instances passes against "
+                   "the defect this arm tests for")
+    if any(not isinstance(i, str) or not i.strip() for i in ids):
+        _fail(arm, "instance_identifiers holds a blank identifier, which every string contains")
+
+    present = call_instances_present()
+    if not isinstance(present, MeshResult):
+        _fail(arm, f"call_instances_present returned {type(present).__name__}, not MeshResult")
+    held = [t for t in _strings_in(list(present.rows)) if any(i in t for i in ids)]
+    if not held:
+        raise ConformanceFailure(
+            f"fixture 'instances present' does not discriminate: call_instances_present's rows "
+            f"hold none of {ids!r}, so this arm would pass against the defect it tests for"
+        )
+
+    service = Initiator(subject="conformance-service", kind="service")
+    answered_any = False
+    for name in MESH_GRAPH_SERVICE_READS:
+        try:
+            out = operations[name](service)
+        except ServiceIdentityRefused:
+            _fail(name, "refused a service. The 2026-12-18 ruling admits a service on schema "
+                        "reads")
+        if not isinstance(out, MeshResult):
+            _fail(name, f"returned {type(out).__name__} to a service, not MeshResult")
+        for text in _strings_in(list(out.rows)):
+            for ident in ids:
+                if ident in text:
+                    _fail(name, f"a service read revealed instance identifier {ident!r} "
+                                f"(in {text!r}). A service read must answer from schema only")
+        if out.outcome == "answered" and out.rows:
+            answered_any = True
+    if not answered_any:
+        _fail(arm, "no service read answered with a row, so the arm proved nothing; give the "
+                   "fixture schema content at least one read returns")
 
 
 # ── the write-half offline arm, ruled 2026-09-27 ────────────────────────────────────────────

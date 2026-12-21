@@ -19,6 +19,12 @@ version field — it stays at the value it forked from until a release ceremony 
 - `CatalogueInstance`, `LineageEdge`, `LineageNode`, `CatalogueAsset` and `CatalogueTool`, the row models `MeshCatalogue` returns, exported from the package root.
 - `MeshCatalogueRemoteClient`, which reads a `MeshCatalogue` over HTTP at `{base_url}/catalogue/<method>`, refuses a service or delegate before anything is sent, and fails a result that reveals a URN that was not asked for or exceeds `limit`.
 - `check_mesh_catalogue_entitlement_contract`, `check_mesh_catalogue_lineage_edges_contract`, `check_mesh_catalogue_truncation_contract` and `check_mesh_catalogue_identity_contract`, the conformance arms for `MeshCatalogue`, exported from the package root.
+- `MeshGraph`'s schema reads admit a service identity (ruled 2026-12-18). The new `Initiator.require_person_or_service` admits a person or a service and refuses a delegate. The seven reads are named in `MESH_GRAPH_SERVICE_READS`, exported from the package root: `registry`, `providers_for`, `classes_with_a_verb`, `ancestors`, `ancestors_batch`, `not_offered` and `labels_for`. Every other `MeshGraph` read stays person-only.
+- Three new `MeshGraph` operations: `ancestors_batch` (the `subClassOf` chain for many IRIs in one read), `not_offered` (verb IRIs registered with `offered = false`) and `labels_for` (labels of `OntologyClass` nodes). A non-class IRI or URI yields no row and is never echoed. `Neo4jGraph` does not implement them yet. The deprecated `MeshGraphRemoteClient` passes them through.
+- `MeshGraph` is `runtime_checkable`, so an implementation that lacks `ancestors_batch`, `not_offered` and `labels_for` stops passing `isinstance(x, MeshGraph)`. A consumer that moves its pin to a release with this change must add the three methods in that same change.
+- `id_namespaces` on `providers_for` rows, and the row shape declared in the docstring and `docs/interfaces.md`.
+- `check_offline` takes `service_admitted`. Each listed name must answer a service with a `MeshResult` and refuse a delegate with `DelegateIdentityRefused`; a name that is not an operation, or not one of the seven, fails. The default keeps today's behaviour.
+- `check_mesh_graph_service_read_reveals_no_instance`, the conformance arm proving a service read returns no instance identifier, by substring over every string in every row. Exported from the package root.
 
 ## 0.9.33 — released 2026-12-18
 

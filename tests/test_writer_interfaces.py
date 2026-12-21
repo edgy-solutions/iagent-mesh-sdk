@@ -102,6 +102,9 @@ def test_the_read_interfaces_gained_NO_new_method():
         "registry", "providers_for", "classes_with_a_verb", "data_assets_for",
         "edge", "path", "operable_subjects", "verbs_for", "ancestors", "is_safety_critical",
         "store_answers", "close",
+        # AMENDED 2026-12-18, architect ruling (graph read part (a)): three schema reads joined
+        # MeshGraph. Each is a read; none writes.
+        "ancestors_batch", "not_offered", "labels_for",
     }
     assert {n for n in dir(MeshOntology) if not n.startswith("_") and n != "MODES"} == {"ask", "construct"}
     assert {n for n in dir(MeshVectors) if not n.startswith("_") and n != "MODES"} == {
