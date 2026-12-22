@@ -6,6 +6,11 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Added
+- `iagent_mesh.select_exception` lets a repo declare its SPARQL SELECT exception as data with `declare_select_exception` and check conditions 1 and 2 against its source with `find_select_exception_findings` (or `assert_select_exception_holds`).
+
 ## 0.9.34 — released 2026-12-22
 
 ### Added

@@ -1,0 +1,207 @@
+"""Tests for iagent_mesh.select_exception, on fixture packages in tmp_path."""
+import os
+from pathlib import Path
+
+import pytest
+
+from iagent_mesh.select_exception import (
+    SelectSite,
+    assert_select_exception_holds,
+    declare_select_exception,
+    find_select_exception_findings,
+    ungated_instance_sites,
+)
+
+HELPER = '''
+def execute_sparql(q, depth=0):
+    if depth:
+        return execute_sparql(q, depth - 1)
+    return client.post(URL, data={"query": q})
+'''
+
+
+def _write(root, rel, text):
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+
+
+def _decl(*sites, **kw):
+    return declare_select_exception(
+        "svc/main.py", "execute_sparql",
+        [SelectSite("svc/main.py", f, "schema") for f in sites], **kw)
+
+
+def _kinds(findings):
+    return [f.kind for f in findings]
+
+
+def test_clean(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + "\ndef resolve():\n    return execute_sparql('x')\n")
+    ex = _decl("resolve")
+    assert find_select_exception_findings(tmp_path, ex) == []
+    assert_select_exception_holds(tmp_path, ex)
+
+
+def test_helper_missing(tmp_path):
+    _write(tmp_path, "svc/main.py", "def other(): pass\n")
+    assert _kinds(find_select_exception_findings(tmp_path, _decl())) == ["helper_missing"]
+    ex = declare_select_exception("nope.py", "execute_sparql", [])
+    f = find_select_exception_findings(tmp_path, ex)
+    assert _kinds(f) == ["helper_missing"] and f[0].condition == 1 and f[0].line == 0
+
+
+def test_undeclared_call(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + "\ndef rogue():\n    return execute_sparql('x')\n")
+    f = find_select_exception_findings(tmp_path, _decl())
+    assert _kinds(f) == ["undeclared_call"]
+    assert f[0].condition == 2 and f[0].function == "rogue" and f[0].line > 0
+
+
+def test_stale_site(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + "\ndef resolve():\n    return 1\n")
+    f = find_select_exception_findings(tmp_path, _decl("resolve", "gone"))
+    assert _kinds(f) == ["stale_site", "stale_site"]
+    assert {x.function for x in f} == {"resolve", "gone"} and all(x.line == 0 for x in f)
+
+
+def test_stale_site_file_gone(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER)
+    ex = declare_select_exception("svc/main.py", "execute_sparql", [SelectSite("svc/x.py", "f", "schema")])
+    assert _kinds(find_select_exception_findings(tmp_path, ex)) == ["stale_site"]
+
+
+def test_query_sent_outside_helper(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + '''
+def sneaky():
+    return client.post(URL, data={"query": "x"})
+
+def sneaky2():
+    return httpx.get(URL, params={"query": "x"})
+
+def positional():
+    return client.request("POST", URL, {"query": "x"})
+
+def fine():
+    return client.post(URL, data={"other": "x"})
+''')
+    f = find_select_exception_findings(tmp_path, _decl())
+    assert _kinds(f) == ["query_sent_outside_helper"] * 3
+    assert {x.function for x in f} == {"sneaky", "sneaky2", "positional"}
+    assert all(x.condition == 1 for x in f)
+
+
+def test_exempt_sender(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + '''
+def ask():
+    return client.post(URL, data={"query": "ASK {}"})
+
+def idle():
+    return 1
+''')
+    ex = _decl(exempt_senders=[("svc/main.py", "ask", "ASK poster"), ("svc/main.py", "idle", "does not post")])
+    assert find_select_exception_findings(tmp_path, ex) == []
+
+
+def test_alias_import_seen(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER)
+    _write(tmp_path, "svc/other.py", "from svc.main import execute_sparql as run\n\ndef use():\n    return run('x')\n")
+    f = find_select_exception_findings(tmp_path, _decl())
+    assert [(x.kind, x.function) for x in f] == [("undeclared_call", "use")]
+
+
+def test_nested_qualname(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + '''
+def outer():
+    def inner():
+        return execute_sparql('x')
+    return inner
+
+class Cls:
+    def meth(self):
+        return [execute_sparql(q) for q in ()]
+''')
+    assert find_select_exception_findings(tmp_path, _decl("outer.inner", "Cls.meth")) == []
+    f = find_select_exception_findings(tmp_path, _decl("outer"))
+    assert {x.function for x in f if x.kind == "undeclared_call"} == {"outer.inner", "Cls.meth"}
+
+
+def test_two_calls_one_site(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + "\ndef resolve():\n    execute_sparql('a')\n    return execute_sparql('b')\n")
+    assert find_select_exception_findings(tmp_path, _decl("resolve")) == []
+
+
+def test_paths_limits_scan(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + "\ndef resolve():\n    return execute_sparql('x')\n")
+    _write(tmp_path, "svc/other.py", "def rogue():\n    return execute_sparql('x')\n")
+    ex = _decl("resolve")
+    assert _kinds(find_select_exception_findings(tmp_path, ex)) == ["undeclared_call"]
+    assert find_select_exception_findings(tmp_path, ex, paths=["svc/main.py"]) == []
+    assert _kinds(find_select_exception_findings(tmp_path, ex, paths=["svc"])) == ["undeclared_call"]
+
+
+def test_declare_rules():
+    S = SelectSite
+    def bad(sites, **kw):
+        with pytest.raises(ValueError) as e:
+            declare_select_exception("h.py", "helper", sites, **kw)
+        return str(e.value)
+    assert "unknown kind" in bad([S("a.py", "f", "weird")])
+    assert "needs a gate" in bad([S("a.py", "f", "gated_instance")])
+    assert "gate given" in bad([S("a.py", "f", "schema", gate="g")])
+    assert "more than once" in bad([S("a.py", "f", "schema"), S("a.py", "f", "ungated_instance")])
+    assert "non-blank" in bad([S("", "f", "schema")])
+    assert "non-blank" in bad([S("a.py", " ", "schema")])
+    assert "helper itself" in bad([S("h.py", "helper", "schema")])
+    assert "reason" in bad([], exempt_senders=[("a.py", "f", " ")])
+    msg = bad([S("a.py", "f", "weird"), S("a.py", "g", "gated_instance")])
+    assert "unknown kind" in msg and "needs a gate" in msg
+    ok = declare_select_exception("h.py", "helper", iter([S("a.py", "f", "schema")]))
+    assert isinstance(ok.sites, tuple)
+
+
+def test_ungated_instance_sites():
+    S = SelectSite
+    ex = declare_select_exception("h.py", "h", [
+        S("a.py", "a", "schema"), S("a.py", "b", "gated_instance", gate="g"), S("a.py", "c", "ungated_instance")])
+    assert [s.function for s in ungated_instance_sites(ex)] == ["c"]
+
+
+def test_assert_lists_every_finding(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + '''
+def rogue():
+    return execute_sparql('x')
+
+def sneaky():
+    return client.post(URL, data={"query": "x"})
+''')
+    with pytest.raises(AssertionError) as e:
+        assert_select_exception_holds(tmp_path, _decl("gone"))
+    lines = str(e.value).splitlines()[1:]
+    assert len(lines) == 3
+    assert any("[condition 2 undeclared_call]" in l and l.startswith("svc/main.py:") for l in lines)
+    assert any("[condition 1 query_sent_outside_helper]" in l for l in lines)
+    assert any("[condition 2 stale_site]" in l for l in lines)
+
+
+NEIGHBOUR = Path(os.environ.get("INVINCIBLE_AGENT_ROOT", Path(__file__).resolve().parents[2] / "invincible-agent"))
+MAIN = "agent_fleet/ontology_service/main.py"
+
+
+@pytest.mark.skipif(not (NEIGHBOUR / MAIN).is_file(), reason="invincible-agent not present")
+def test_invincible_agent_ontology_service_declaration():
+    S = SelectSite
+    gate = "can_read per declared document (only while ENABLE_AGENTIC_AUTH is on)"
+    sites = [S(MAIN, f, "schema") for f in (
+        "_get_active_ontology_classes", "_check_jena_populated", "resolve", "classify_legacy_table", "classes")]
+    sites += [
+        S(MAIN, "_filter_sustainment_candidates", "gated_instance", gate="visible_notice_ids"),
+        S(MAIN, "resolve_instance", "gated_instance", gate="_filter_sustainment_candidates"),
+        S(MAIN, "declared_query_route", "gated_instance", gate=gate),
+        S(MAIN, "_match_docs_subject", "ungated_instance", note="gated on the /resolve path, not on /fill_slots"),
+        S(MAIN, "instances_by_property", "ungated_instance"),
+        S(MAIN, "page_for_subject_route", "ungated_instance"),
+    ]
+    ex = declare_select_exception(MAIN, "execute_sparql", sites)
+    findings = find_select_exception_findings(NEIGHBOUR, ex, paths=[MAIN])
+    assert [f for f in findings if f.condition == 2] == []
