@@ -43,7 +43,7 @@ __all__ = [
     "assert_cypher_read_ratchet_holds",
 ]
 
-_MATCH = re.compile(r"\bMATCH\s*\(", re.IGNORECASE)
+_MATCH = re.compile(r"\bMATCH(?:\s*|\s+\w+\s*=\s*)\(", re.IGNORECASE)
 _RETURN = re.compile(r"\bRETURN\b", re.IGNORECASE)
 _WRITE = re.compile(r"\b(CREATE|MERGE|SET|DELETE|DETACH|REMOVE)\b")  # case-sensitive on purpose
 _PLACEHOLDER = "?"

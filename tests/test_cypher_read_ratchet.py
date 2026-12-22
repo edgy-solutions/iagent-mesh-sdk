@@ -47,6 +47,35 @@ def test_optional_match(tmp_path):
     assert _sites(tmp_path, {"a.py": src}) == [("a.py", "f")]
 
 
+@pytest.mark.parametrize(
+    "q", ["MATCH p = (a)-[:R*0..3]->(b) RETURN p", "match path=(a)-->(b) return path", "MATCH(n) RETURN n"]
+)
+def test_named_path_and_unspaced_match_are_reads(tmp_path, q):
+    assert _sites(tmp_path, {"a.py": f'Q = "{q}"\n'}) == [("a.py", "Q")]
+
+
+def test_function_with_named_path_and_plain_match_counts_two(tmp_path):
+    src = (
+        "def f():\n"
+        '    a = "MATCH path = (a)-[:R*0..3]->(b) RETURN path"\n'
+        '    b = "MATCH (n) RETURN n"\n'
+    )
+    root = _pkg(tmp_path, {"a.py": src})
+    assert [(s.function, s.reads) for s in survey_cypher_reads(root)] == [("f", 2)]
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "MATCH p = (a)-->(b) CREATE (b)-[:X]->(a) RETURN p",
+        "MATCH p = (a)-->(b) MERGE (b)-[:X]->(a) RETURN p",
+        "MATCH p = (a)-->(b) SET a.x = 1 RETURN p",
+    ],
+)
+def test_named_path_write_is_not_a_read(tmp_path, q):
+    assert _sites(tmp_path, {"a.py": f'Q = "{q}"\n'}) == []
+
+
 def test_lowercase_read(tmp_path):
     src = 'def f():\n    return "match (n) return n"\n'
     assert _sites(tmp_path, {"a.py": src}) == [("a.py", "f")]
