@@ -6,6 +6,11 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Added
+- `iagent_mesh/cypher_read_ratchet.py` lets a package that is converting its raw Cypher reads onto `MeshGraph` declare the sites not yet converted with `declare_cypher_read_ratchet`, write the first list with `survey_cypher_reads`, and fail CI through `find_cypher_read_ratchet_findings` or `assert_cypher_read_ratchet_holds` when a new raw read appears outside the declared adapters or a converted site is still listed.
+
 ## 0.9.34 — released 2026-12-22
 
 ### Added
