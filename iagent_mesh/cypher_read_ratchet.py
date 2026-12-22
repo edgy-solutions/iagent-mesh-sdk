@@ -12,7 +12,11 @@ A "Cypher read" is a string the parser sees in a function body (a str constant, 
 each `{...}` replaced by a placeholder, or a `+` chain of those) that matches `MATCH (` and
 `RETURN` case-insensitively and contains none of CREATE, MERGE, SET, DELETE, DETACH, REMOVE in
 UPPER case (so the words "set" and "delete" in prose do not hide a read). Docstrings are never
-queries. Several reads in one function are one site, at the line of the first.
+queries. Several reads in one function are one site, at the line of the first, and the site
+carries a count of its read strings. A read assigned at module or class level to a single name
+(`NAME = "MATCH ..."`, or annotated) is its own site, named `NAME` or `Cls.NAME`; any other
+module-level read is `<module>`, and any other class-level one is the class's qualname. The ratchet
+fails when a site holds more reads than declared or fewer.
 
 WHAT THIS CANNOT SEE: a query loaded from a file (`.cypher`, a resource, a database row), or built
 by a helper in another function, is invisible at its call site. A query built by a helper is
@@ -50,6 +54,7 @@ class CypherReadSite:
     path: str  # posix, relative to the scanned root
     function: str  # dotted qualname or "<module>"
     note: str = ""
+    reads: int = 1  # how many read strings the site holds
 
 
 @dataclass(frozen=True)
@@ -93,6 +98,8 @@ def declare_cypher_read_ratchet(adapters, remaining) -> CypherReadRatchet:
         clean_adapters.append(norm)
     seen: set[tuple[str, str]] = set()
     for s in remaining:
+        if isinstance(s.reads, bool) or not isinstance(s.reads, int) or s.reads < 1:
+            problems.append(f"reads must be an int of at least 1: {s.path} {s.function} has {s.reads!r}")
         if not s.path.strip() or not s.function.strip():
             problems.append(f"blank path or function: {s!r}")
             continue
@@ -130,15 +137,16 @@ def _is_read(text: str) -> bool:
     return bool(_MATCH.search(text) and _RETURN.search(text) and not _WRITE.search(text))
 
 
-def _scan_source(source: str) -> list[tuple[str, int, str]]:
-    """(function, line, query) for the first read of each function, in source order."""
+def _scan_source(source: str) -> list[tuple[str, int, str, int]]:
+    """(site, line, first query, read count) for each site, in source order."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return []
     first: dict[str, tuple[int, str]] = {}
+    counts: dict[str, int] = {}
 
-    def visit_body(body: list[ast.stmt], scope: str, func_scope: str) -> None:
+    def visit_body(body: list[ast.stmt], scope: str, func_scope: str, in_def: bool) -> None:
         for i, stmt in enumerate(body):
             if (
                 i == 0
@@ -147,33 +155,49 @@ def _scan_source(source: str) -> list[tuple[str, int, str]]:
                 and isinstance(stmt.value.value, str)
             ):
                 continue  # docstring
-            visit(stmt, scope, func_scope)
+            visit(stmt, scope, func_scope, in_def)
 
-    def visit(node: ast.AST, scope: str, func_scope: str) -> None:
+    def visit(node: ast.AST, scope: str, func_scope: str, in_def: bool) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             name = f"{scope}.{node.name}" if scope else node.name
             for dec in getattr(node, "decorator_list", []):
-                visit(dec, scope, func_scope)
+                visit(dec, scope, func_scope, in_def)
             if isinstance(node, ast.ClassDef):
                 for b in node.bases:
-                    visit(b, scope, func_scope)
-                visit_body(node.body, name, name)
+                    visit(b, scope, func_scope, in_def)
+                visit_body(node.body, name, name, in_def)
             else:
                 args = node.args
                 for d in [*args.defaults, *[x for x in args.kw_defaults if x is not None]]:
-                    visit(d, scope, func_scope)
-                visit_body(node.body, name, name)
+                    visit(d, scope, func_scope, in_def)
+                visit_body(node.body, name, name, True)
+            return
+        if not in_def and (
+            (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            )
+            or (isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name))
+        ):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            site = f"{scope}.{target.id}" if scope else target.id
+            if node.value is not None:
+                visit(node.value, scope, site, in_def)
             return
         text = _string_of(node)
         if text is not None:
-            if _is_read(text) and func_scope not in first:
-                first[func_scope] = (node.lineno, text)
+            if _is_read(text):
+                counts[func_scope] = counts.get(func_scope, 0) + 1
+                first.setdefault(func_scope, (node.lineno, text))
             return
         for child in ast.iter_child_nodes(node):
-            visit(child, scope, func_scope)
+            visit(child, scope, func_scope, in_def)
 
-    visit_body(tree.body, "", "<module>")
-    return sorted(((f, ln, q) for f, (ln, q) in first.items()), key=lambda t: (t[1], t[0]))
+    visit_body(tree.body, "", "<module>", False)
+    return sorted(
+        ((f, ln, q, counts[f]) for f, (ln, q) in first.items()), key=lambda t: (t[1], t[0])
+    )
 
 
 def _selected_files(root: Path, paths) -> list[tuple[str, Path]]:
@@ -187,7 +211,7 @@ def _selected_files(root: Path, paths) -> list[tuple[str, Path]]:
 
 
 def _scan_root(root, paths, adapters):
-    """[(path, function, line, query)] for every read outside adapters."""
+    """[(path, site, line, query, reads)] for every site outside adapters."""
     root = Path(root)
     adapters = tuple(_norm(a) for a in adapters)
     found = []
@@ -198,30 +222,47 @@ def _scan_root(root, paths, adapters):
             source = f.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        for func, line, query in _scan_source(source):
-            found.append((rel, func, line, query))
+        for func, line, query, n in _scan_source(source):
+            found.append((rel, func, line, query, n))
     return found
 
 
 def survey_cypher_reads(root, *, paths=None, adapters=()) -> list[CypherReadSite]:
     """Every read site outside `adapters`, sorted: the way to write a first `remaining` list."""
     return sorted(
-        {CypherReadSite(rel, func) for rel, func, _l, _q in _scan_root(root, paths, adapters)},
+        {CypherReadSite(rel, func, reads=n) for rel, func, _l, _q, n in _scan_root(root, paths, adapters)},
         key=lambda s: (s.path, s.function),
     )
 
 
 def find_cypher_read_ratchet_findings(root, ratchet, *, paths=None) -> list[CypherReadFinding]:
     found = _scan_root(root, paths, ratchet.adapters)
-    listed = {(_norm(s.path), s.function) for s in ratchet.remaining}
+    listed = {(_norm(s.path), s.function): s.reads for s in ratchet.remaining}
     scopes = None if paths is None else [_norm(p) for p in paths]
     findings: list[CypherReadFinding] = []
     present: set[tuple[str, str]] = set()
-    for rel, func, line, query in found:
+    for rel, func, line, query, n in found:
         present.add((rel, func))
-        if (rel, func) not in listed:
+        declared = listed.get((rel, func))
+        if declared is None:
             findings.append(
                 CypherReadFinding("new_raw_read", rel, line, func, " ".join(query.split())[:80])
+            )
+        elif n > declared:
+            findings.append(
+                CypherReadFinding(
+                    "new_raw_read", rel, line, func, f"{func}: {declared} declared, {n} found"
+                )
+            )
+        elif n < declared:
+            findings.append(
+                CypherReadFinding(
+                    "converted_still_listed",
+                    rel,
+                    0,
+                    func,
+                    f"{func}: {declared} declared, {n} found; lower reads to {n}",
+                )
             )
     for path, func in sorted(listed):
         if scopes is not None and not any(_inside(path, s) for s in scopes):

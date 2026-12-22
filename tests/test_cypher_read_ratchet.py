@@ -96,9 +96,9 @@ def test_nested_qualname_and_module_level(tmp_path):
         '        return [x for x in ("MATCH (n) RETURN n",)]\n'
     )
     assert _sites(tmp_path, {"a.py": src}) == [
-        ("a.py", "<module>"),
         ("a.py", "C.g"),
         ("a.py", "C.m.inner"),
+        ("a.py", "Q"),
     ]
 
 
@@ -158,6 +158,82 @@ def test_converted_still_listed(tmp_path, how):
         0,
         "f",
     )
+
+
+def test_module_constants_are_separate_sites_named_by_the_assignment(tmp_path):
+    src = (
+        'A = "MATCH (n) RETURN n"\n'
+        'B: str = "MATCH (m) RETURN m"\n'
+        'C = ("MATCH (m) RETURN m").replace("m", "x")\n'
+        'print("MATCH (z) RETURN z")\n'
+    )
+    assert _sites(tmp_path, {"a.py": src}) == [
+        ("a.py", "<module>"),
+        ("a.py", "A"),
+        ("a.py", "B"),
+        ("a.py", "C"),
+    ]
+
+
+def test_class_level_constant_is_cls_dot_name(tmp_path):
+    src = (
+        "class K:\n"
+        '    Q = "MATCH (n) RETURN n"\n'
+        '    OTHER = ["MATCH (n) RETURN n"]\n'
+        "    class In:\n"
+        '        Z = "MATCH (n) RETURN n"\n'
+        "    def m(self):\n"
+        '        Y = "MATCH (n) RETURN n"\n'
+    )
+    assert _sites(tmp_path, {"a.py": src}) == [
+        ("a.py", "K.In.Z"),
+        ("a.py", "K.OTHER"),
+        ("a.py", "K.Q"),
+        ("a.py", "K.m"),
+    ]
+
+
+def test_unassigned_module_string_stays_module(tmp_path):
+    src = 'run("MATCH (n) RETURN n")\nX, Y = "MATCH (n) RETURN n", 1\n'
+    assert _sites(tmp_path, {"a.py": src}) == [("a.py", "<module>")]
+
+
+def test_survey_counts_reads_per_site(tmp_path):
+    src = 'def f():\n    a = "MATCH (n) RETURN n"\n    b = "MATCH (m) RETURN m"\n'
+    root = _pkg(tmp_path, {"a.py": src})
+    assert [(s.function, s.reads) for s in survey_cypher_reads(root)] == [("f", 2)]
+
+
+def test_count_increase_is_a_new_raw_read(tmp_path):
+    src = 'def f():\n    a = "MATCH (n) RETURN n"\n    b = "MATCH (m) RETURN m"\n'
+    root = _pkg(tmp_path, {"a.py": src})
+    ratchet = declare_cypher_read_ratchet((), [CypherReadSite("a.py", "f", reads=1)])
+    (finding,) = find_cypher_read_ratchet_findings(root, ratchet)
+    assert (finding.kind, finding.line, finding.detail) == (
+        "new_raw_read",
+        2,
+        "f: 1 declared, 2 found",
+    )
+
+
+def test_count_decrease_is_converted_still_listed(tmp_path):
+    root = _pkg(tmp_path, {"a.py": 'def f():\n    a = "MATCH (n) RETURN n"\n'})
+    ratchet = declare_cypher_read_ratchet((), [CypherReadSite("a.py", "f", reads=3)])
+    (finding,) = find_cypher_read_ratchet_findings(root, ratchet)
+    assert (finding.kind, finding.line) == ("converted_still_listed", 0)
+    assert "lower reads to 1" in finding.detail
+
+
+def test_exact_count_gives_no_finding(tmp_path):
+    root = _pkg(tmp_path, {"a.py": 'def f():\n    a = "MATCH (n) RETURN n"\n'})
+    ratchet = declare_cypher_read_ratchet((), [CypherReadSite("a.py", "f", reads=1)])
+    assert find_cypher_read_ratchet_findings(root, ratchet) == []
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5])
+def test_declare_refuses_bad_reads(bad):
+    with pytest.raises(ValueError, match="reads"):
+        declare_cypher_read_ratchet((), [CypherReadSite("a.py", "f", reads=bad)])
 
 
 def test_paths_limits_scan_and_reports(tmp_path):
