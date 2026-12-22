@@ -1,26 +1,30 @@
-# SPARQL SELECT exception declaration and checker.
-#
-# The architect ruled (2026-12-18) that the ontology service's SPARQL SELECTs are a declared
-# exception to adopting `MeshOntology`, under three conditions:
-#   1. every SELECT goes through one helper (`execute_sparql`), to the query endpoint only;
-#   2. the exception lists each site by name;
-#   3. no SELECT returns instance data without a person gate.
-# This module lets another repo's CI state the exception as data (`declare_select_exception`)
-# and check conditions 1 and 2 against its source (`find_select_exception_findings`,
-# `assert_select_exception_holds`). Condition 3 is DECLARED, not judged: each site records its
-# class and, for a gated instance read, the gate's name. The checker never decides whether a
-# gate is sound; `ungated_instance_sites` only lists what the declaration says is not covered.
-#
-# Like `sdk_adoption`, files are parsed with `ast` and never imported or executed.
-#
-# What this CANNOT see (condition 1): a query form built in a variable and passed by name, e.g.
-# `form = {"query": q}; client.post(url, data=form)`. Only a dict LITERAL with a string-constant
-# "query" key, written at the call, is recognised. Calls through an alias of the HTTP method
-# (`send = client.post`) are not recognised either. A helper call is recognised by the callee's
-# name (or a local import alias of it), not by resolving where it came from.
-#
-# Scope with `paths=`: only files under those paths are scanned, and a declared site is judged
-# stale only when its own path is inside that scope.
+"""SPARQL SELECT exception declaration and checker.
+
+The architect ruled (2026-12-18) that the ontology service's SPARQL SELECTs are a declared
+exception to adopting `MeshOntology`, under three conditions:
+  1. every SELECT goes through one helper (`execute_sparql`), to the query endpoint only;
+  2. the exception lists each site by name;
+  3. no SELECT returns instance data without a person gate.
+This module lets another repo's CI state the exception as data (`declare_select_exception`)
+and check conditions 1 and 2 against its source (`find_select_exception_findings`,
+`assert_select_exception_holds`). Condition 3 is DECLARED, not judged: each site records its
+class and, for a gated instance read, the gate's name. The checker never decides whether a
+gate is sound; `ungated_instance_sites` only lists what the declaration says is not covered.
+
+Like `sdk_adoption`, files are parsed with `ast` and never imported or executed.
+
+What this CANNOT see (condition 1): a query form built in a variable and passed by name, e.g.
+`form = {"query": q}; client.post(url, data=form)`. Only a dict LITERAL with a string-constant
+"query" key, written at the call, is recognised. Calls through an alias of the HTTP method
+(`send = client.post`) are not recognised either. A helper call is recognised by the callee's
+name (or a local import alias of it), not by resolving where it came from.
+
+Scope with `paths=`: only files under those paths are scanned, and a declared site is judged
+stale only when its own path is inside that scope.
+
+"To the query endpoint only" (condition 1) is checked only as far as "every SELECT goes
+through the helper". The checker does not read which URL the helper posts to.
+"""
 from __future__ import annotations
 
 import ast
@@ -32,7 +36,7 @@ from iagent_mesh.sdk_adoption import _iter_py_files
 SELECT_SITE_KINDS = ("schema", "gated_instance", "ungated_instance")
 
 _SEND_NAMES = frozenset({"post", "get", "put", "patch", "request"})
-_FORM_KEYWORDS = frozenset({"data", "params", "json", "content"})
+_FORM_KEYWORDS = frozenset({"data", "params", "content"})
 
 
 @dataclass(frozen=True)
@@ -53,7 +57,13 @@ class SelectException:
 
 
 def declare_select_exception(helper_path, helper_function, sites, *, exempt_senders=()) -> SelectException:
-    """Build a validated `SelectException`; raise ValueError listing every problem."""
+    """Build a validated `SelectException`; raise ValueError listing every problem.
+
+    Every site needs a kind from `SELECT_SITE_KINDS`; a `gated_instance` site must name its gate
+    and no other kind may carry one. Paths and functions must be non-blank, a (path, function)
+    may be declared once, a site may not be the helper itself, and each exempt sender needs a
+    non-blank reason. `sites` may be any iterable; it is stored as a tuple.
+    """
     sites = tuple(sites)
     exempt = tuple(tuple(e) for e in exempt_senders)
     problems: list[str] = []
@@ -107,10 +117,13 @@ def _is_query_form(node: ast.expr) -> bool:
     )
 
 
-def _sends_query_form(call: ast.Call) -> bool:
-    if any(_is_query_form(a) for a in call.args):
+def _sends_query_form(call: ast.Call, callee: str | None) -> bool:
+    # A data=/params=/content= dict literal with a "query" key counts for ANY callee (wrappers
+    # included); a positional one only when the callee is a plain send. JSON bodies never count:
+    # the SPARQL protocol sends a query as a form or as GET params, not as JSON.
+    if any(kw.arg in _FORM_KEYWORDS and _is_query_form(kw.value) for kw in call.keywords):
         return True
-    return any(kw.arg in _FORM_KEYWORDS and _is_query_form(kw.value) for kw in call.keywords)
+    return callee in _SEND_NAMES and any(_is_query_form(a) for a in call.args)
 
 
 def _aliases(tree: ast.AST, name: str) -> set[str]:
@@ -174,7 +187,14 @@ def _parse(path: Path):
 
 
 def find_select_exception_findings(root, exception, *, paths=None) -> list[SelectExceptionFinding]:
-    """Check conditions 1 and 2 of `exception` against the source under `root`."""
+    """Check conditions 1 and 2 of `exception` against the source under `root`.
+
+    Returns `SelectExceptionFinding`s sorted by (path, line, kind): `helper_missing` and
+    `query_sent_outside_helper` for condition 1, `undeclared_call` and `stale_site` for
+    condition 2. `paths` limits the scan to files or directories under `root`. Condition 3 is
+    never judged here. "To the query endpoint only" is checked only as far as "every SELECT goes
+    through the helper": the URL the helper posts to is not read.
+    """
     root = Path(root)
     paths = None if paths is None else [Path(p).as_posix() for p in paths]
     findings: list[SelectExceptionFinding] = []
@@ -215,8 +235,7 @@ def find_select_exception_findings(root, exception, *, paths=None) -> list[Selec
                         2, "undeclared_call", rel, node.lineno, qual,
                         f"{helper_last} called from undeclared site {qual!r}",
                     ))
-            elif callee in _SEND_NAMES and not in_helper and (rel, qual) not in exempt \
-                    and _sends_query_form(node):
+            elif not in_helper and (rel, qual) not in exempt and _sends_query_form(node, callee):
                 findings.append(SelectExceptionFinding(
                     1, "query_sent_outside_helper", rel, node.lineno, qual,
                     f"{callee}() sends a 'query' form outside {helper_last}",
@@ -233,6 +252,10 @@ def find_select_exception_findings(root, exception, *, paths=None) -> list[Selec
 
 
 def assert_select_exception_holds(root, exception, *, paths=None) -> None:
+    """Raise AssertionError listing every finding, one per line as
+    "path:line: [condition N kind] detail"; return None when there are none. Same scope and
+    limits as `find_select_exception_findings`, including that the helper's URL is not read.
+    """
     findings = find_select_exception_findings(root, exception, paths=paths)
     if findings:
         lines = [f"{f.path}:{f.line}: [condition {f.condition} {f.kind}] {f.detail}" for f in findings]
@@ -240,4 +263,7 @@ def assert_select_exception_holds(root, exception, *, paths=None) -> None:
 
 
 def ungated_instance_sites(exception) -> tuple[SelectSite, ...]:
+    """Return the sites the declaration names as `ungated_instance`, i.e. the ones condition 3
+    does not cover. This reads the declaration only; it never inspects source or judges a gate.
+    """
     return tuple(s for s in exception.sites if s.kind == "ungated_instance")

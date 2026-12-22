@@ -91,6 +91,31 @@ def fine():
     assert all(x.condition == 1 for x in f)
 
 
+def test_json_body_with_query_is_not_a_finding(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + '''
+def call_other_agent():
+    return client.post(URL, json={"identifier": "i", "query": "q"})
+''')
+    assert find_select_exception_findings(tmp_path, _decl()) == []
+
+
+def test_wrapper_with_data_form_is_a_finding(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + '''
+def probe():
+    return _jena_post(ENDPOINT, data={"query": "ASK {}"}, timeout=3)
+''')
+    f = find_select_exception_findings(tmp_path, _decl())
+    assert [(x.kind, x.function) for x in f] == [("query_sent_outside_helper", "probe")]
+
+
+def test_positional_dict_to_non_send_callee_is_not_a_finding(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + '''
+def build():
+    return make_payload({"query": "x"})
+''')
+    assert find_select_exception_findings(tmp_path, _decl()) == []
+
+
 def test_exempt_sender(tmp_path):
     _write(tmp_path, "svc/main.py", HELPER + '''
 def ask():
@@ -202,6 +227,10 @@ def test_invincible_agent_ontology_service_declaration():
         S(MAIN, "instances_by_property", "ungated_instance"),
         S(MAIN, "page_for_subject_route", "ungated_instance"),
     ]
-    ex = declare_select_exception(MAIN, "execute_sparql", sites)
-    findings = find_select_exception_findings(NEIGHBOUR, ex, paths=[MAIN])
-    assert [f for f in findings if f.condition == 2] == []
+    exempt = [
+        (MAIN, "_run_construct_turtle", "CONSTRUCT poster, to be replaced by MeshOntology.construct"),
+        (MAIN, "_run_ask", "ASK poster, to be replaced by MeshOntology.ask"),
+        (MAIN, "_jena_answers", "readiness ASK probe; deliberately not through execute_sparql"),
+    ]
+    ex = declare_select_exception(MAIN, "execute_sparql", sites, exempt_senders=exempt)
+    assert find_select_exception_findings(NEIGHBOUR, ex, paths=[MAIN]) == []
