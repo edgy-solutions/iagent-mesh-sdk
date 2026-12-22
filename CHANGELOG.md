@@ -6,7 +6,7 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## Unreleased — no version assigned
+## 0.9.34 — released 2026-12-22
 
 ### Added
 - `MeshOntologyWriter.append` inserts triples into a graph and deletes nothing, for append-only records.
