@@ -1,4 +1,5 @@
 """Tests for iagent_mesh.select_exception, on fixture packages in tmp_path."""
+import ast
 import os
 from pathlib import Path
 
@@ -392,11 +393,11 @@ def test_invincible_agent_ontology_service_declaration():
         "_get_active_ontology_classes", "_check_jena_populated", "resolve", "classify_legacy_table", "classes")]
     sites += [
         S(MAIN, "_filter_sustainment_candidates", "gated_instance",
-          gate="agent_fleet.ontology_service.main:visible_notice_ids", identity="person"),
+          gate="agent_fleet.ontology_service.notice_parts:visible_notice_ids", identity="person"),
         S(MAIN, "resolve_instance", "gated_instance",
           gate="agent_fleet.ontology_service.main:_filter_sustainment_candidates", identity="person"),
         S(MAIN, "declared_query_route", "gated_instance",
-          gate="agent_fleet.ontology_service.main:can_read", identity="person",
+          gate="agent_fleet.ontology_service.main:_directory_check", identity="person",
           condition="ENABLE_AGENTIC_AUTH", note="can_read per declared document"),
         S(MAIN, "_match_docs_subject", "ungated_instance", note="gated on the /resolve path, not on /fill_slots"),
         S(MAIN, "instances_by_property", "ungated_instance"),
@@ -409,3 +410,14 @@ def test_invincible_agent_ontology_service_declaration():
     ]
     ex = declare_select_exception(MAIN, "execute_sparql", sites, exempt_senders=exempt)
     assert find_select_exception_findings(NEIGHBOUR, ex, paths=[MAIN]) == []
+    # The SDK cannot import invincible-agent, so check each gate reference statically: the
+    # module's file exists and defines the function at top level. A wrong reference goes red here.
+    for site in ex.sites:
+        if site.kind != "gated_instance":
+            continue
+        module, function = site.gate.split(":")
+        src = NEIGHBOUR / (module.replace(".", "/") + ".py")
+        assert src.is_file(), f"{site.function}: gate module {module} has no file {src}"
+        top = {n.name for n in ast.parse(src.read_text()).body
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        assert function in top, f"{site.function}: gate {site.gate} is not defined in {src}"
