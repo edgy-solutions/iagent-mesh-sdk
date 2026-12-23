@@ -644,6 +644,7 @@ class AbsentUnknownPropertyAccepted(_R):
 class AbsentAppliedAfterTheCap(_R):
     """Cuts the ordered matches to the cap, then drops what has the property."""
     def find(self, initiator, *, label, equals=MappingProxyType({}), absent=(), **kw):
+        self._check_find_args(label, equals, kw.get("order_by"), absent)
         got = super().find(initiator, label=label, equals=equals, **kw)
         if got.outcome != "answered" or not absent:
             return got
@@ -1226,6 +1227,23 @@ def test_a_fixture_naming_only_some_of_the_absent_fields_is_refused():
 def test_a_fixture_without_the_absent_fields_still_passes_the_check():
     _run(_R(), _fixture(absent_property=None, absent_equals=None, absent_has_uri=None,
                         absent_lacks_desc=None))
+
+
+class _NoAbsentParameter(_R):
+    """An adapter written before ``absent`` existed: its find has no such keyword."""
+    def find(self, initiator, *, label, equals=MappingProxyType({}), order_by=None,
+             descending=False, cursor=None):
+        return super().find(initiator, label=label, equals=equals, order_by=order_by,
+                            descending=descending, cursor=cursor)
+
+
+def test_an_adapter_without_absent_goes_red_even_when_the_fixture_omits_the_absent_fields():
+    """The refusal arms need no fixture data, so omitting the optional fields cannot let an
+    adapter that never learned ``absent`` pass by omission."""
+    with pytest.raises(ConformanceFailure, match=_pre(FIND) + r"G2: a caller can name an "
+                                                            r"undeclared property in absent"):
+        _run(_NoAbsentParameter(), _fixture(absent_property=None, absent_equals=None,
+                                            absent_has_uri=None, absent_lacks_desc=None))
 
 
 def test_a_fixture_whose_absent_entities_do_not_match_is_refused():

@@ -2868,7 +2868,8 @@ class RouteReadsFixture:
       order (all values distinct); ``crowd_hidden_uri`` is a hidden match whose value is higher
       than every readable one, so an implementation that cuts before it gates shows.
 
-    **find, absent** (G2; optional, all four or none, and the arms run only when given):
+    **find, absent** (G2; optional, all four or none. The two refusal arms always run, using
+    ``undeclared_property`` and a key of ``pair_equals`` (or ``key_equals``, ``crowd_equals``); the filtering arms run only when given):
     ``absent_property`` is declared in ``MATCH_PROPERTIES[find_label]``; ``absent_equals`` matches
     entities ``reader`` may read, at least one that has ``absent_property`` (``absent_has_uri``)
     and at least two that lack it, each carrying ``order_property`` with distinct values, and
@@ -3251,7 +3252,21 @@ def check_graph_route_reads_contract(
     if op_closure not in str(closure_refusal):
         _fail(op_closure, "G5: the refusal of a cursor must name the operation")
 
-    # ── G2, absent: "has no value for" a declared property, with equals, and newest-first ──
+    # ── G2, absent: the refusals need no fixture data, so they always run; an adapter whose
+    #    find has no ``absent`` fails here rather than passing by omission ─────────────────
+    must_raise(op_find, ValueError,
+               "G2: a caller can name an undeclared property in absent; find must raise "
+               "ValueError",
+               lambda: find(f.reader, absent=[f.undeclared_property]))
+    overlap = next(iter({**f.crowd_equals, **f.key_equals, **f.pair_equals}), None)
+    if overlap is not None:
+        must_raise(op_find, ValueError,
+                   "G2: a property in both equals and absent was accepted; find must raise "
+                   "ValueError",
+                   lambda: find(f.reader, equals={overlap: "x"}, absent=[overlap]))
+
+    # ── G2, absent: "has no value for" a declared property, with equals, and newest-first.
+    #    These need the optional fixture fields and run only when they are given ──────────
     if f.absent_property is not None:
         prop, lacks = f.absent_property, f.absent_lacks_desc
         if f.absent_has_uri in lacks or len(lacks) < 2:
@@ -3270,14 +3285,6 @@ def check_graph_route_reads_contract(
         if set(got) != set(lacks):
             _fail(op_find, f"G2: absent must keep every matching entity that lacks {prop!r} "
                            f"and only those, got {sorted(got)}, expected {sorted(lacks)}")
-        must_raise(op_find, ValueError,
-                   "G2: a caller can name an undeclared property in absent; find must raise "
-                   "ValueError",
-                   lambda: find(f.reader, absent=[f.undeclared_property]))
-        must_raise(op_find, ValueError,
-                   "G2: a property in both equals and absent was accepted; find must raise "
-                   "ValueError",
-                   lambda: find(f.reader, equals={prop: "x"}, absent=[prop]))
         newest = page(op_find, find(f.reader, equals=f.absent_equals, absent=[prop],
                                     order_by=f.order_property, descending=True))
         if newest is None or [i.uri for i in newest.items] != lacks[:cap]:
