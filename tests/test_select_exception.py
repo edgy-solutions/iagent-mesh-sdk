@@ -189,6 +189,20 @@ def test_findings_are_ordered_by_path_then_line(tmp_path):
         ("svc/b.py", "undeclared_call"), ("svc/b.py", "undeclared_call")]
 
 
+def test_a_scope_of_the_root_finds_what_no_scope_finds(tmp_path):
+    """`paths=["."]` and the absolute root must scan everything, as `paths=None` does. Both map to
+    the empty relative path, and that entry must match every file and every declared site; if it
+    matched nothing, a scope of the root would scan nothing and go green."""
+    _write(tmp_path, "svc/main.py", HELPER)
+    _write(tmp_path, "svc/a.py", "def r1():\n    return execute_sparql('x')\n")
+    _write(tmp_path, "pkg/b.py", "def r2():\n    return execute_sparql('x')\n")
+    ex = declare_select_exception("svc/main.py", "execute_sparql", [SelectSite("pkg/b.py", "gone", "schema")])
+    everything = find_select_exception_findings(tmp_path, ex)
+    assert _kinds(everything) == ["stale_site", "undeclared_call", "undeclared_call"]
+    for scope in (["."], ["./"], [str(tmp_path)], [tmp_path]):
+        assert find_select_exception_findings(tmp_path, ex, paths=scope) == everything, scope
+
+
 def test_non_py_file_in_paths_is_not_scanned(tmp_path):
     _write(tmp_path, "svc/main.py", HELPER)
     _write(tmp_path, "svc/notes.txt", "def rogue():\n    return execute_sparql('x')\n")
