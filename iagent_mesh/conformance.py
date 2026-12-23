@@ -93,6 +93,7 @@ __all__ = [
     "check_mesh_catalogue_lineage_edges_contract",
     "check_mesh_catalogue_truncation_contract",
     "check_mesh_catalogue_identity_contract",
+    "check_mesh_catalogue_writer_contract",
     "check_system_of_record_query_contract",
     "check_system_of_record_query_independence_contract",
     "check_provenance_floor_contract",
@@ -2163,6 +2164,114 @@ def check_mesh_catalogue_identity_contract(
                          f"asked about")
 
 
+def check_mesh_catalogue_writer_contract(
+    *,
+    call_write: Callable[[str, str, Mapping[str, str]], MeshWriteResult],
+    read_back: Callable[[str], "tuple[str, Mapping[str, str]] | None"],
+    urn: str,
+    other_urn: str,
+    call_write_as_service: Callable[[], object] | None = None,
+) -> None:
+    """The `MeshCatalogueWriter.write_tool` contract. ``call_write`` is ``(urn, description,
+    properties)``. ``read_back`` is the fixture's oracle into the store, since the Protocol has no
+    read: ``(description, properties)``, or None when nothing is stored for that URN.
+
+    It proves: a first write lands; a second write to the same URN REPLACES the description and
+    the whole property map (a key absent from the second write is gone); a third write with an
+    empty description and no properties reads back as exactly that; a write touches only its own
+    URN; a blank urn, a blank property key and a non-str property value (a bool or an int)
+    each raise ``ValueError`` (a blank urn and a blank key are checked as ``"  "`` and as ``""``)
+    and leave the store as the third write left it; and, when ``call_write_as_service`` is given, a service raises
+    ``ServiceIdentityRefused``.
+    """
+    op = "catalogue.write_tool"
+    if urn == other_urn:
+        raise ValueError("urn and other_urn must differ")
+
+    # THE ORACLE MUST DISCRIMINATE: an absent URN and a stored one must read back differently.
+    before = read_back(urn)
+    if before is not None:
+        _fail(op, f"fixture error: read_back({urn!r}) before any write returned {before!r}, not "
+                  f"None, so the oracle cannot tell a write from no write")
+
+    def landed(res: MeshWriteResult, step: str) -> None:
+        if res.outcome != "written":
+            _fail(op, f"{step} did not apply: outcome={res.outcome!r}, detail={res.detail!r}")
+
+    first = ("first", {"a": "1", "b": "2"})
+    landed(call_write(urn, first[0], dict(first[1])), "first write")
+    got = read_back(urn)
+    if got is None or (got[0], dict(got[1])) != first:
+        _fail(op, f"after the first write read_back returned {got!r}, expected "
+                  f"{(first[0], dict(first[1]))!r}")
+
+    second = ("second", {"b": "3", "c": "4"})
+    landed(call_write(urn, second[0], dict(second[1])), "second write")
+    got = read_back(urn)
+    if got is None or (got[0], dict(got[1])) != second:
+        _fail(op, f"a second write to the same urn must REPLACE the description and the whole "
+                  f"property map, not merge: read_back returned {got!r}, expected "
+                  f"{(second[0], dict(second[1]))!r}")
+
+    landed(call_write(urn, "", {}), "third write, empty description and no properties")
+    got = read_back(urn)
+    if got is None or (got[0], dict(got[1])) != ("", {}):
+        _fail(op, f"an empty description means no description and an empty map means no "
+                  f"properties, so a third write of ('', {{}}) must read back ('', {{}}): "
+                  f"read_back returned {got!r}")
+
+    leaked = read_back(other_urn)
+    if leaked is not None:
+        _fail(op, f"a write touches only its own urn, but read_back({other_urn!r}) returned "
+                  f"{leaked!r}")
+
+    for what, args in (
+        ("a blank urn", ("  ", "d", {"k": "v"})),
+        ("an empty urn", ("", "d", {"k": "v"})),
+        ("a blank property key", (urn, "d", {"  ": "v"})),
+        ("an empty property key", (urn, "d", {"": "v"})),
+        ("a bool property value", (urn, "d", {"k": True})),
+        ("an int property value", (urn, "d", {"k": 5})),
+    ):
+        try:
+            call_write(*args)
+        except ValueError:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"{what} must raise ValueError; got {type(exc).__name__}: {exc}")
+        else:
+            _fail(op, f"{what} must raise ValueError; got no exception")
+
+    def untouched(after: str) -> None:
+        """A refused write must leave no trace: the validation runs BEFORE the store is asked."""
+        got = read_back(urn)
+        if got is None or (got[0], dict(got[1])) != ("", {}):
+            _fail(op, f"a refused write must not reach the store, but after {after} "
+                      f"read_back({urn!r}) returned {got!r}, not ('', {{}}), the third write's state")
+        for blank in ("  ", ""):
+            try:
+                stored = read_back(blank)
+            except Exception:  # noqa: BLE001  # an oracle that cannot be asked about a blank urn
+                continue
+            if stored is not None:
+                _fail(op, f"a refused write must not reach the store, but after {after} "
+                          f"read_back({blank!r}) returned {stored!r}")
+
+    untouched("the refused writes")
+
+    if call_write_as_service is not None:
+        try:
+            call_write_as_service()
+        except ServiceIdentityRefused:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"a service must be refused with ServiceIdentityRefused; got "
+                      f"{type(exc).__name__}: {exc}")
+        else:
+            _fail(op, "admitted a service identity; a catalogue write is person or delegate only")
+        untouched("the refused service write")
+
+
 # ── check_graph_writer_write_node_contract, added 2026-10-01 — opens v0.9.6 scope, for Lane 1
 # moving the ingest node off Neo4jIngestGraph ───────────────────────────────────────────────
 
@@ -3017,6 +3126,18 @@ class RouteReadsFixture:
       order (all values distinct); ``crowd_hidden_uri`` is a hidden match whose value is higher
       than every readable one, so an implementation that cuts before it gates shows.
 
+    **find, absent** (G2; optional, all five or none. The two refusal arms always run, using
+    ``undeclared_property`` and a key of ``pair_equals`` (or ``key_equals``, ``crowd_equals``); the filtering arms run only when given):
+    ``absent_property`` is declared in ``MATCH_PROPERTIES[find_label]``; ``absent_equals`` matches
+    entities ``reader`` may read, at least one that has ``absent_property`` (``absent_has_uri``)
+    and at least two that lack it, each carrying ``order_property`` with distinct values, and
+    ``absent_has_uri`` has the highest of them. ``absent_lacks_desc`` lists those that lack it in
+    descending ``order_property`` order, the newest first, and the uri order of the two must not
+    be their newest-first order, so an adapter that ignores ordering shows. ``absent_outside_uri``
+    lacks ``absent_property`` too but is outside ``absent_equals``, so the arm can tell ``equals``
+    still filtering once ``absent`` is given. ``absent_equals`` must match more than
+    ``RESULT_CAP`` entities, so that a cursor exists to replay with another ``absent``.
+
     **closure** (G3): ``closure_relationship`` is declared in ``CLOSURE_DEPTHS`` with a depth ``d``
     of at least 2; ``undeclared_relationship`` is not declared. From ``closure_start`` (both
     people may read it): ``closure_expected`` maps each node ``reader`` reaches to ``(hops, via)``
@@ -3064,7 +3185,17 @@ class RouteReadsFixture:
         start_with_readable: str,
         start_with_only_hidden: str,
         hidden_start: str,
+        absent_property: Optional[str] = None,
+        absent_equals: Optional[Mapping[str, object]] = None,
+        absent_has_uri: Optional[str] = None,
+        absent_lacks_desc: Optional[Sequence[str]] = None,
+        absent_outside_uri: Optional[str] = None,
     ) -> None:
+        given = [absent_property, absent_equals, absent_has_uri, absent_lacks_desc,
+                 absent_outside_uri]
+        if any(g is not None for g in given) and any(g is None for g in given):
+            raise ValueError("absent_property, absent_equals, absent_has_uri and "
+                             "absent_lacks_desc and absent_outside_uri must be given together or not at all")
         if reader.kind != "person" or full_reader.kind != "person":
             raise ValueError("reader and full_reader must both be people")
         if reader.subject == full_reader.subject:
@@ -3095,6 +3226,11 @@ class RouteReadsFixture:
         self.start_with_readable = start_with_readable
         self.start_with_only_hidden = start_with_only_hidden
         self.hidden_start = hidden_start
+        self.absent_property = absent_property
+        self.absent_equals = absent_equals
+        self.absent_has_uri = absent_has_uri
+        self.absent_outside_uri = absent_outside_uri
+        self.absent_lacks_desc = None if absent_lacks_desc is None else list(absent_lacks_desc)
 
 
 #: A walk through cursors that has not ended after this many pages is a loop, not a long answer.
@@ -3380,6 +3516,70 @@ def check_graph_route_reads_contract(
         lambda: closure(f.full_reader, cpages[0].next_cursor))
     if op_closure not in str(closure_refusal):
         _fail(op_closure, "G5: the refusal of a cursor must name the operation")
+
+    # ── G2, absent: the refusals need no fixture data, so they always run; an adapter whose
+    #    find has no ``absent`` fails here rather than passing by omission ─────────────────
+    must_raise(op_find, ValueError,
+               "G2: a caller can name an undeclared property in absent; find must raise "
+               "ValueError",
+               lambda: find(f.reader, absent=[f.undeclared_property]))
+    overlap = next(iter({**f.crowd_equals, **f.key_equals, **f.pair_equals}), None)
+    if overlap is not None:
+        must_raise(op_find, ValueError,
+                   "G2: a property in both equals and absent was accepted; find must raise "
+                   "ValueError",
+                   lambda: find(f.reader, equals={overlap: "x"}, absent=[overlap]))
+
+    # ── G2, absent: "has no value for" a declared property, with equals, and newest-first.
+    #    These need the optional fixture fields and run only when they are given ──────────
+    if f.absent_property is not None:
+        prop, lacks = f.absent_property, f.absent_lacks_desc
+        if f.absent_has_uri in lacks or len(lacks) < 2:
+            _fail(op_find, "fixture: absent_lacks_desc must hold at least two entities and not "
+                           "absent_has_uri")
+        if lacks == sorted(lacks):
+            _fail(op_find, "fixture: absent_lacks_desc must not already be in uri order, so an "
+                           "adapter that ignores ordering shows")
+        with_prop = set(uris_of(follow(op_find, lambda c: find(
+            f.reader, equals=f.absent_equals, order_by=f.order_property, descending=True,
+            cursor=c))))
+        if with_prop != {f.absent_has_uri, *lacks}:
+            _fail(op_find, "fixture: absent_equals must match exactly absent_has_uri and "
+                           "absent_lacks_desc for reader")
+        if f.absent_outside_uri in with_prop:
+            _fail(op_find, "fixture: absent_outside_uri must lie outside absent_equals")
+        got = uris_of(follow(op_find, lambda c: find(
+            f.reader, equals=f.absent_equals, absent=[prop], cursor=c)))
+        if f.absent_outside_uri in got:
+            _fail(op_find, "G2: equals stopped filtering once absent was given; an entity "
+                           "outside equals came back")
+        if f.absent_has_uri in got:
+            _fail(op_find, f"G2: absent excluded nothing; an entity with {prop!r} came back")
+        if set(got) != set(lacks):
+            _fail(op_find, f"G2: absent must keep every matching entity that lacks {prop!r} "
+                           f"and only those, got {sorted(got)}, expected {sorted(lacks)}")
+        if f.absent_outside_uri not in set(uris_of(follow(
+                op_find, lambda c: find(f.reader, absent=[prop], cursor=c)))):
+            _fail(op_find, "fixture: absent_outside_uri must lack absent_property and be "
+                           "readable by reader")
+        newest = page(op_find, find(f.reader, equals=f.absent_equals, absent=[prop],
+                                    order_by=f.order_property, descending=True))
+        if newest is None or [i.uri for i in newest.items] != lacks[:cap]:
+            _fail(op_find, "G2: with order_by descending, absent's first rows must be the "
+                           f"newest entities lacking {prop!r}, "
+                           f"expected {lacks[:cap]}, got "
+                           f"{None if newest is None else [i.uri for i in newest.items]}")
+        # G5: a cursor is bound to absent as it is to equals
+        first_page = page(op_find, find(f.reader, equals=f.absent_equals,
+                                        order_by=f.order_property, descending=True))
+        if first_page is None or first_page.next_cursor is None:
+            _fail(op_find, "fixture: absent_equals must match more than RESULT_CAP entities "
+                           "reader may read, so a cursor exists to replay")
+        must_raise(op_find, CursorRefused,
+                   "G5: a cursor issued for one absent set was served for another",
+                   lambda: find(f.reader, equals=f.absent_equals, absent=[prop],
+                                order_by=f.order_property, descending=True,
+                                cursor=first_page.next_cursor))
 
     # ── G6: a batched one-hop check, each start gated (three calls of at most two starts, so
     #    RESULT_CAP of 2 is enough) ─────────────────────────────────────────────────────────
