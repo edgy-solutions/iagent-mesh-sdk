@@ -164,6 +164,91 @@ class IntOk(RefWriter):
                 raise ValueError("bool")
 
 
+class StoresThenValidates(RefWriter):
+    """Half-applies a bad write: the store is asked first, the ValueError comes after."""
+
+    def write_tool(self, initiator, *, urn, description="", properties=None):
+        initiator.require_person_or_delegate("catalogue.write_tool")
+        properties = properties or {}
+        self._put(urn, description, properties)
+        self._validate(urn, properties)
+        return MeshWriteResult.written()
+
+
+class StoresThenRefusesService(RefWriter):
+    def write_tool(self, initiator, *, urn, description="", properties=None):
+        if initiator.kind == "service":
+            self._put(urn, description, properties or {})
+        return super().write_tool(initiator, urn=urn, description=description,
+                                  properties=properties)
+
+
+class WhitespaceKeyOk(RefWriter):
+    def _validate(self, urn, properties):
+        if not urn.strip():
+            raise ValueError("urn is blank")
+        for k, v in properties.items():
+            if k == "":
+                raise ValueError("empty key")
+            if not isinstance(v, str):
+                raise ValueError("not a str")
+
+
+class EmptyKeyOk(RefWriter):
+    def _validate(self, urn, properties):
+        if not urn.strip():
+            raise ValueError("urn is blank")
+        for k, v in properties.items():
+            if k and not k.strip():
+                raise ValueError("blank key")
+            if not isinstance(v, str):
+                raise ValueError("not a str")
+
+
+class EmptyUrnOk(RefWriter):
+    def _validate(self, urn, properties):
+        if urn and not urn.strip():
+            raise ValueError("urn is blank")
+        for k, v in properties.items():
+            if not k.strip():
+                raise ValueError("blank key")
+            if not isinstance(v, str):
+                raise ValueError("not a str")
+
+
+class SpaceUrnOk(RefWriter):
+    def _validate(self, urn, properties):
+        if urn == "":
+            raise ValueError("urn is empty")
+        for k, v in properties.items():
+            if not k.strip():
+                raise ValueError("blank key")
+            if not isinstance(v, str):
+                raise ValueError("not a str")
+
+
+class TypeErrorOnBadValue(RefWriter):
+    def _validate(self, urn, properties):
+        super()._validate(urn, {k: "" for k in properties})
+        for v in properties.values():
+            if not isinstance(v, str):
+                raise TypeError("value is not a str")
+
+
+class ServiceRefusedWithOtherError(RefWriter):
+    def write_tool(self, initiator, *, urn, description="", properties=None):
+        if initiator.kind == "service":
+            raise PermissionError("no services here")
+        return super().write_tool(initiator, urn=urn, description=description,
+                                  properties=properties)
+
+
+class StoresButReportsFailed(RefWriter):
+    def write_tool(self, initiator, *, urn, description="", properties=None):
+        super().write_tool(initiator, urn=urn, description=description, properties=properties)
+        return MeshWriteResult.failed("catalogue answered an error")
+
+
 @pytest.mark.parametrize(
     "defect, message",
     [
@@ -177,6 +262,15 @@ class IntOk(RefWriter):
         (StoresNothing, "after the first write read_back returned None"),
         (KeepsOldDescription, "an empty description means no description"),
         (MergesOnEmptyMap, "an empty map means no properties"),
+        (StoresThenValidates, "a refused write must not reach the store"),
+        (StoresThenRefusesService, "after the refused service write"),
+        (WhitespaceKeyOk, "a blank property key must raise ValueError"),
+        (EmptyKeyOk, "an empty property key must raise ValueError"),
+        (EmptyUrnOk, "an empty urn must raise ValueError"),
+        (SpaceUrnOk, "a blank urn must raise ValueError"),
+        (TypeErrorOnBadValue, "a bool property value must raise ValueError; got TypeError"),
+        (ServiceRefusedWithOtherError, "refused with ServiceIdentityRefused; got PermissionError"),
+        (StoresButReportsFailed, "first write did not apply: outcome='failed'"),
     ],
 )
 def test_each_planted_defect_fails_the_arm(defect, message):
@@ -192,3 +286,10 @@ def test_service_check_is_skipped_when_not_supplied():
 def test_reference_service_raises_service_identity_refused():
     with pytest.raises(ServiceIdentityRefused):
         RefWriter().write_tool(SERVICE, urn=URN)
+
+
+def test_a_half_applied_refusal_is_caught_without_the_service_step():
+    """The check after the refused writes stands alone: with no service call to fall back on, a
+    writer that stores before it raises ValueError still fails."""
+    with pytest.raises(ConformanceFailure, match="after the refused writes"):
+        run_arm(StoresThenValidates(), service=False)

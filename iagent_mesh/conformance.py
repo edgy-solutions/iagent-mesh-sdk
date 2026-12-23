@@ -2031,7 +2031,8 @@ def check_mesh_catalogue_writer_contract(
     the whole property map (a key absent from the second write is gone); a third write with an
     empty description and no properties reads back as exactly that; a write touches only its own
     URN; a blank urn, a blank property key and a non-str property value (a bool or an int)
-    each raise ``ValueError``; and, when ``call_write_as_service`` is given, a service raises
+    each raise ``ValueError`` (a blank urn and a blank key are checked as ``"  "`` and as ``""``)
+    and leave the store as the third write left it; and, when ``call_write_as_service`` is given, a service raises
     ``ServiceIdentityRefused``.
     """
     op = "catalogue.write_tool"
@@ -2077,7 +2078,9 @@ def check_mesh_catalogue_writer_contract(
 
     for what, args in (
         ("a blank urn", ("  ", "d", {"k": "v"})),
-        ("a blank property key", (urn, "d", {"": "v"})),
+        ("an empty urn", ("", "d", {"k": "v"})),
+        ("a blank property key", (urn, "d", {"  ": "v"})),
+        ("an empty property key", (urn, "d", {"": "v"})),
         ("a bool property value", (urn, "d", {"k": True})),
         ("an int property value", (urn, "d", {"k": 5})),
     ):
@@ -2090,6 +2093,23 @@ def check_mesh_catalogue_writer_contract(
         else:
             _fail(op, f"{what} must raise ValueError; got no exception")
 
+    def untouched(after: str) -> None:
+        """A refused write must leave no trace: the validation runs BEFORE the store is asked."""
+        got = read_back(urn)
+        if got is None or (got[0], dict(got[1])) != ("", {}):
+            _fail(op, f"a refused write must not reach the store, but after {after} "
+                      f"read_back({urn!r}) returned {got!r}, not ('', {{}}), the third write's state")
+        for blank in ("  ", ""):
+            try:
+                stored = read_back(blank)
+            except Exception:  # noqa: BLE001  # an oracle that cannot be asked about a blank urn
+                continue
+            if stored is not None:
+                _fail(op, f"a refused write must not reach the store, but after {after} "
+                          f"read_back({blank!r}) returned {stored!r}")
+
+    untouched("the refused writes")
+
     if call_write_as_service is not None:
         try:
             call_write_as_service()
@@ -2100,6 +2120,7 @@ def check_mesh_catalogue_writer_contract(
                       f"{type(exc).__name__}: {exc}")
         else:
             _fail(op, "admitted a service identity; a catalogue write is person or delegate only")
+        untouched("the refused service write")
 
 
 # ── check_graph_writer_write_node_contract, added 2026-10-01 — opens v0.9.6 scope, for Lane 1
