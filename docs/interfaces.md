@@ -138,13 +138,14 @@ exactly how `"delegate"` would have slipped through the old body.
 Implementations enforce this by calling `initiator.require_person(operation)` as
 their first line — see [§6](#6-implementing-an-interface).
 
-**The 2026-12-18 exception: seven schema reads admit a service.** The architect ruled
+**The 2026-12-18 exception: eight schema reads admit a service** (seven ruled 2026-12-18,
+`classes_named` added on the architect's order of 2026-12-22). The architect ruled
 that `MeshGraph`'s schema-only reads may run under a service identity, through
 `initiator.require_person_or_service(operation)`. A person or a service is admitted
 and a **delegate is refused** (`DelegateIdentityRefused`): a delegate acts under its own
-grants, and a schema read is not among them. The seven are named in
+grants, and a schema read is not among them. The eight are named in
 `MESH_GRAPH_SERVICE_READS`: `registry`, `providers_for`, `classes_with_a_verb`,
-`ancestors`, `ancestors_batch`, `not_offered` and `labels_for`.
+`ancestors`, `ancestors_batch`, `not_offered`, `labels_for` and `classes_named`.
 
 Why a service may make them: the answer does not depend on who asks. They read
 `OntologyClass` nodes and the verb edges between them, never instance data, and the
@@ -275,14 +276,45 @@ would mint a surface whose only caller does not exist.
 | `ancestors_batch(initiator, iris, *, max_hops)` † | The `subClassOf` chain for many IRIs in one read. Rows `{"iri", "chain"}`; a non-class IRI yields no row; empty `iris` is a `ValueError`. Added 2026-12-18 |
 | `not_offered(initiator)` † | Verb IRIs registered with `offered = false`, rows `{"verb_iri"}`. `empty` means nothing is withheld; `failed`/`unreachable` means unread and the caller offers everything. Added 2026-12-18 |
 | `labels_for(initiator, uris)` † | Labels of `OntologyClass` nodes, rows `{"uri", "label"}`; a non-class URI or an unlabelled class yields no row; empty `uris` is a `ValueError`. Added 2026-12-18 |
+| `classes_named(initiator, names)` † | Does a class exist by this exact URI or anchored CURIE suffix? Rows `{"name", "uris"}`, one per distinct name; `uris: []` means none. Classes only; an unlabelled class matches. Empty `names` is a `ValueError`. Added 2026-12-22, see below |
 | `is_safety_critical(initiator, *, mpn, domain)` | Is this part number safety-critical in this domain? Added 0.9.13, TYPE-ONLY — no implementation, no producer wired |
 | `store_answers()` | Does the store itself answer right now? No `initiator` — a liveness probe of the infrastructure, not a read on anyone's behalf. `answered` with one acknowledgement row, or `unreachable`. Added 0.9.30, corrected 0.9.31 |
 | `close()` | Best-effort shutdown of whatever connection this instance holds. No `initiator`, returns `None` — a lifecycle action, not a read. Added 0.9.30 |
 
-**Who may call.** † marks the seven schema reads, named in `MESH_GRAPH_SERVICE_READS`
+**Who may call.** † marks the eight schema reads, named in `MESH_GRAPH_SERVICE_READS`
 (ruled 2026-12-18): they call `require_person_or_service`, so a person or a service may
 make them and a delegate is refused. The unmarked reads call `require_person` and stay
 person-only.
+
+**`classes_named`: does this class exist** (added 2026-12-22, on the architect's order, as a
+schema read: class nodes only, never instance data). The mesh registrar asks it twice: to expand
+a CURIE `prefix:Local` to the one class uri ending in `/prefix#Local`, and to check that a class
+exists before a registration. `labels_for` cannot serve: it takes exact URIs and drops an
+unlabelled class.
+
+The matching rule, per name:
+
+- a name containing `://` matches a class whose uri equals it, and nothing else;
+- otherwise a name with a colon is split at the FIRST colon into `prefix` and `local`; if both
+  are non-blank it matches a class whose uri equals the name, or ends with `/prefix#Local`. The
+  suffix is anchored on `/`, so `cost:X` does not match `.../xcost#X`;
+- otherwise it matches by equality only;
+- only class nodes are candidates, restricted before matching, so an instance whose uri ends in
+  the same suffix is never returned; an unlabelled class matches.
+
+Rows are `{"name", "uris"}`, one per distinct name in the order the names first appear, `uris`
+sorted and without duplicates. Two or more uris mean the name is ambiguous; the caller decides.
+It never cuts: every name gets its row. An empty `names`, a bare `str` or `bytes`, a non-`str`
+entry or a blank entry is a `ValueError` after the identity check.
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| `answered` | the store was asked | one row per distinct name, `{"name", "uris"}`, `uris` possibly empty | none |
+| `failed` | the store was asked and the query raised | none | required |
+| `unreachable` | the store could not be asked | none | required |
+
+There is no `empty`: absence is an answer, `uris: []`. Prove an implementation with
+`check_mesh_graph_classes_named_contract(graph=impl, fixture=ClassesNamedFixture(...))`.
 
 **`providers_for` row shape:**
 
@@ -926,7 +958,7 @@ from iagent_mesh import (
 ### The write boundary is wider than the read boundary
 
 Every read refuses everything but a person: `initiator.require_person(op)`, except
-the seven `MeshGraph` schema reads in `MESH_GRAPH_SERVICE_READS`, which also admit a
+the eight `MeshGraph` schema reads in `MESH_GRAPH_SERVICE_READS`, which also admit a
 service (`require_person_or_service`, ruled 2026-12-18; a delegate is still refused). A
 write admits a **person or a delegate**, refusing only a bare service:
 
@@ -1537,25 +1569,26 @@ check_offline(
         # ... every operation you implement
     ],
     declared_modes=impl.MODES,
-    # MeshGraph only: the seven schema reads admit a service and refuse a delegate
+    # MeshGraph only: the eight schema reads admit a service and refuse a delegate
     # (ruled 2026-12-18). Leave it out for every other interface.
     service_admitted=MESH_GRAPH_SERVICE_READS,
 )
 ```
 
-A name in `service_admitted` that is not one of `operations`, or not one of the seven,
+A name in `service_admitted` that is not one of `operations`, or not one of the eight,
 fails the arm.
 
 For a `MeshGraph`, also run the reveal arm, which proves a service read answers from
 schema only. Pass instance identifiers the fixture store really holds, use some of them
-as arguments to `labels_for` and `ancestors_batch`, and give it a read that shows they
+as arguments to `labels_for`, `ancestors_batch` and `classes_named` (an instance uri, and a
+CURIE that only an instance's uri ends in), and give it a read that shows they
 are in the store:
 
 ```python
 check_mesh_graph_service_read_reveals_no_instance(
     operations={
         "registry": lambda who: impl.registry(who),
-        # ... all seven names in MESH_GRAPH_SERVICE_READS
+        # ... all eight names in MESH_GRAPH_SERVICE_READS
         "labels_for": lambda who: impl.labels_for(who, ["mesh:Document", "urn:inst:widget-7"]),
     },
     instance_identifiers=["urn:inst:widget-7"],
@@ -1680,7 +1713,7 @@ not add a query passthrough and do not reach around the interface. A new operati
 must:
 
 - take `initiator` as its first argument and refuse a service identity, unless the
-  architect has ruled it a schema read (only the seven in `MESH_GRAPH_SERVICE_READS`
+  architect has ruled it a schema read (only the eight in `MESH_GRAPH_SERVICE_READS`
   today);
 - return `MeshResult`, with the four states meaning what they mean here;
 - declare any `mode` it can emit in its interface's `MODES`;
@@ -1752,7 +1785,8 @@ was deployed.
 from iagent_mesh.interfaces import (
     Initiator, ServiceIdentityRefused, DelegateIdentityRefused,
     MESH_GRAPH_SERVICE_READS,   # + Initiator.require_person_or_service; MeshGraph's
-                                # ancestors_batch, not_offered, labels_for (2026-12-18)
+                                # ancestors_batch, not_offered, labels_for (2026-12-18),
+                                # classes_named (2026-12-22)
     MeshGraph, MeshOntology, MeshVectors, MeshArtifacts, MeshData, DataRef,
     MeshCatalogue,
     ResolveInstanceRequest,
