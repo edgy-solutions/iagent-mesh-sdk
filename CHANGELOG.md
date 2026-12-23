@@ -9,7 +9,7 @@ version field — it stays at the value it forked from until a release ceremony 
 ## Unreleased
 
 ### Added
-- `iagent_mesh/cypher_read_ratchet.py` lets a package that is converting its raw Cypher reads onto `MeshGraph` declare the sites not yet converted with `declare_cypher_read_ratchet`, write the first list with `survey_cypher_reads`, and fail CI through `find_cypher_read_ratchet_findings` or `assert_cypher_read_ratchet_holds` when a new raw read appears outside the declared adapters or a converted site is still listed.
+- `iagent_mesh/cypher_read_ratchet.py` lets a package that is converting its raw Cypher reads onto `MeshGraph` declare the sites not yet converted with `declare_cypher_read_ratchet`, write the first list with `survey_cypher_reads`, and fail CI through `find_cypher_read_ratchet_findings` or `assert_cypher_read_ratchet_holds` when a new raw read appears outside the declared adapters or a converted site is still listed, counting each assigned constant as its own site, each site's read strings, and resolving module-level string constants defined in the same file.
 
 ## 0.9.34 — released 2026-12-22
 

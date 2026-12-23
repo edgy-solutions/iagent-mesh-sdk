@@ -351,3 +351,95 @@ def test_invincible_agent_survey_round_trips():
     remaining = survey_cypher_reads(root, paths=paths, adapters=adapters)
     ratchet = declare_cypher_read_ratchet(adapters, remaining)
     assert find_cypher_read_ratchet_findings(root, ratchet, paths=paths) == []
+
+
+# ── Same-file module constants are resolved (rev-b's shapes) ──────────────────────────────────
+
+
+def _reads(tmp_path, src):
+    root = _pkg(tmp_path, {"a.py": src})
+    return [(s.function, s.reads) for s in survey_cypher_reads(root)]
+
+
+def test_fstring_placeholder_resolves_a_module_constant(tmp_path):
+    src = (
+        '_EDGE_COLUMNS = "RETURN DISTINCT a.id AS id"\n'
+        'def read_one_hop(label):\n'
+        '    return f"MATCH (a:{label})-[r]->(b) {_EDGE_COLUMNS}"\n'
+    )
+    assert _reads(tmp_path, src) == [("read_one_hop", 1)]
+
+
+def test_chain_with_a_stripped_constant_resolves(tmp_path):
+    src = (
+        '_RETURN = "RETURN a.id AS id   "\n'
+        'Q = """MATCH (a) """ + _RETURN.rstrip() + """ ORDER BY id"""\n'
+    )
+    assert _reads(tmp_path, src) == [("Q", 1)]
+
+
+def test_chain_ending_in_a_constant_resolves(tmp_path):
+    src = '_RETURN = "RETURN a.id"\nQ = """MATCH (a) """ + _RETURN\n'
+    assert _reads(tmp_path, src) == [("Q", 1)]
+
+
+def test_chain_starting_with_a_constant_resolves(tmp_path):
+    src = '_MATCH_FILTER = "MATCH (n) WHERE n.x = 1 "\ndef f():\n    return _MATCH_FILTER + """RETURN n"""\n'
+    assert _reads(tmp_path, src) == [("f", 1)]
+
+
+def test_a_write_constant_keeps_the_read_a_write(tmp_path):
+    src = '_DELETE = "DETACH DELETE n"\nQ = "MATCH (n) " + _DELETE + " RETURN count(n)"\n'
+    assert _reads(tmp_path, src) == []
+
+
+def test_fragment_constants_are_not_sites_and_the_reader_is(tmp_path):
+    src = (
+        '_RETURN = "RETURN a.id"\n'
+        '_MATCH_FILTER = "MATCH (n) WHERE n.x = 1 "\n'
+        'def f():\n    return _MATCH_FILTER + _RETURN + " LIMIT 1"\n'
+    )
+    assert _reads(tmp_path, src) == [("f", 1)]
+
+
+def test_a_full_read_constant_counts_once_and_again_in_the_chain_that_uses_it(tmp_path):
+    src = (
+        'BASE = "MATCH (n) RETURN n"\n'
+        'def f():\n    return BASE + " LIMIT 1"\n'
+        'def g():\n    return run(BASE)\n'
+    )
+    assert _reads(tmp_path, src) == [("BASE", 1), ("f", 1)]
+
+
+def test_constants_resolve_recursively_and_annotated(tmp_path):
+    src = (
+        'A: str = "RETURN n"\n'
+        'B = "MATCH (n) " + A\n'
+        'def f():\n    return f"{B} LIMIT 1"\n'
+    )
+    assert _reads(tmp_path, src) == [("B", 1), ("f", 1)]
+
+
+def test_cycles_and_unresolvable_names_stay_placeholders(tmp_path):
+    src = (
+        'A = B + " RETURN n"\n'
+        'B = A + "MATCH (n) "\n'
+        'def f():\n    return "MATCH (n) " + imported_return\n'
+        'def g(self):\n    return "MATCH (n) " + self.RET\n'
+    )
+    _reads(tmp_path, src)  # a cycle must not hang or raise
+    assert [s for s in _reads(tmp_path, src) if s[0] in ("f", "g")] == []
+
+
+def test_only_zero_argument_str_methods_resolve(tmp_path):
+    ok = '_R = "return n"\nQ = "MATCH (n) " + _R.upper()\n'
+    assert _reads(tmp_path, ok) == [("Q", 1)]
+    no = '_R = "RETURN n"\nQ = "MATCH (n) " + _R.replace("n", "m")\n'
+    assert _reads(tmp_path, no) == []
+    no2 = '_R = "RETURN n"\nQ = "MATCH (n) " + _R.strip("n")\n'
+    assert _reads(tmp_path, no2) == []
+
+
+def test_a_bare_name_or_call_is_not_a_read(tmp_path):
+    src = 'BASE = "MATCH (n) RETURN n"\ndef f():\n    return BASE.strip()\n'
+    assert _reads(tmp_path, src) == [("BASE", 1)]
