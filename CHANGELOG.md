@@ -17,6 +17,9 @@ version field — it stays at the value it forked from until a release ceremony 
 - `MeshGraphWriter.edge_payloads(initiator, *, identity_filter, fields)` returns the requested payload fields of each matching edge, one row per edge ordered by `(subject, verb, object, key)`, reading the writer's own writes. A field the edge lacks is absent from `payload`; an empty, blank or duplicated `fields`, or a bare `str`, is a `ValueError`; a service is refused.
 - `check_graph_writer_edge_payloads_contract`, the conformance arm for `edge_payloads`, exported from the package root.
 - `MeshGraphWriter` is `runtime_checkable`, so an implementation that lacks `edge_payloads` stops passing `isinstance(x, MeshGraphWriter)`. A consumer that moves its pin to a release with this change must add the method in that same change.
+- `MeshGraph.class_edges(initiator, uris, *, ancestors_of=None, max_hops=8)` returns the class map's nodes and edges in one read: node rows `{"kind": "node", "uri", "labels"}` and edge rows `{"kind": "edge", "source", "target", "relationship"}`, one-hop neighbours in both directions plus every `subClassOf` edge on every path up from `ancestors_of`, so a class with two parents keeps both. Person only, and deliberately not in `MESH_GRAPH_SERVICE_READS`. It never echoes a non-class URI, never cuts, and refuses rather than degrading. `MeshGraphRemoteClient` passes it through.
+- `check_mesh_graph_class_edges_contract` and the frozen `ClassEdgesFixture`, both exported from `iagent_mesh` and `iagent_mesh.conformance`.
+- `MeshGraph` is `runtime_checkable`, so an implementation that lacks `class_edges` stops passing `isinstance(x, MeshGraph)`.
 
 ## 0.9.34 — released 2026-12-22
 

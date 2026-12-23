@@ -527,6 +527,61 @@ class MeshGraph(Protocol):
         (:meth:`Initiator.require_person_or_service`).
         """
 
+    def class_edges(
+        self,
+        initiator: Initiator,
+        uris: Sequence[str],
+        *,
+        ancestors_of: Optional[str] = None,
+        max_hops: int = 8,
+    ) -> MeshResult:
+        """The class map's nodes and edges in one read.
+
+        Person only: ``initiator.require_person("graph.class_edges")``. It is not in
+        ``MESH_GRAPH_SERVICE_READS``; widening that list of seven needs a ruling.
+
+        Rows are dicts, each with a ``kind``:
+
+        - ``{"kind": "node", "uri": str, "labels": list[str]}`` for every ``OntologyClass`` among
+          ``uris``, for ``ancestors_of`` if it is a class, and for every class the ancestor walk
+          reaches. A class with no edges, and a subject with no parents, still get a node row.
+          ``labels`` are the node's store labels, sorted.
+        - ``{"kind": "edge", "source": str, "target": str, "relationship": str}`` for every edge
+          between a class in ``uris`` and an ``OntologyClass`` neighbour, in either direction and
+          of any relationship type (``source`` and ``target`` give the direction), and for every
+          ``subClassOf`` edge on every path of the walk from ``ancestors_of`` up to ``max_hops``.
+          A class with two parents keeps both edges.
+
+        A neighbour outside ``uris`` gets no node row; it appears only by uri in an edge row.
+        Node rows come first, sorted by uri, then edge rows, sorted by (source, target,
+        relationship). A node appears once per uri and an edge once per (source, target,
+        relationship).
+
+        A uri in ``uris``, or ``ancestors_of``, that is not an ``OntologyClass`` yields no row,
+        and an edge to a non-class neighbour is not returned. So an instance URI passed in is
+        never revealed, as with :meth:`labels_for`.
+
+        This read applies no per-class view gate. A caller that shows the rows to a person
+        applies its own.
+
+        This read never cuts: every row it finds is returned, with no row limit and no
+        truncation, because a missing node row would read as "this class is gone".
+
+        ``ValueError``, raised before any read: empty ``uris``; a bare ``str`` as ``uris``; a
+        blank entry in ``uris``; a blank ``ancestors_of``; ``max_hops`` outside 1..8 (a bool is
+        refused too).
+
+        REFUSES RATHER THAN DEGRADING, as :meth:`ancestors` does: a partial map presented as the
+        live graph is the failure the honesty contract exists to stop.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | at least one row was found | one or more, node rows then edge rows | none |
+        | ``empty`` | asked, and nothing in uris or ancestors_of is a class | none | none |
+        | ``failed`` | the read was asked and raised | none | required |
+        | ``unreachable`` | the store did not answer | none | required |
+        """
+
     def is_safety_critical(self, initiator: Initiator, *, mpn: str, domain: str) -> MeshResult:
         """True iff ``mpn`` is safety-critical in ``domain``, per the graph.
 

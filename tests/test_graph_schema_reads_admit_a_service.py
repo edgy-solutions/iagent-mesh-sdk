@@ -148,6 +148,10 @@ class _SchemaGraph:
         self._person_gate(initiator, "is_safety_critical")
         return MeshResult.empty()
 
+    def class_edges(self, initiator, uris, *, ancestors_of=None, max_hops=8):
+        self._person_gate(initiator, "class_edges")
+        return MeshResult.empty()
+
     def store_answers(self):
         return MeshResult.answered([{"ok": True}])
 
@@ -170,11 +174,12 @@ def _all_ops(g):
         ("operable_subjects", lambda i: g.operable_subjects(i, "hardware")),
         ("verbs_for", lambda i: g.verbs_for(i, CLS_C, max_hops=3)),
         ("is_safety_critical", lambda i: g.is_safety_critical(i, mpn="m", domain="hardware")),
+        ("class_edges", lambda i: g.class_edges(i, [CLS_C], ancestors_of=CLS_C)),
     ]
 
 
 PERSON_ONLY = ("data_assets_for", "edge", "path", "operable_subjects", "verbs_for",
-               "is_safety_critical")
+               "is_safety_critical", "class_edges")
 
 
 def _run_offline(g, **kw):
@@ -207,7 +212,7 @@ def test_the_fake_passes_offline_with_the_schema_reads_admitted():
 def test_the_fake_passes_offline_over_the_person_only_reads_with_no_service_admitted():
     g = _SchemaGraph()
     ops = [(n, c) for n, c in _all_ops(g) if n in PERSON_ONLY]
-    assert len(ops) == 6
+    assert len(ops) == 7
     check_offline(g, operations=ops)
 
 

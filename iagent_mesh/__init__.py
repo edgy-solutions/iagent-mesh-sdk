@@ -74,6 +74,7 @@ from .catalogue import (
     MeshCatalogueRemoteClient,
 )
 from .conformance import (
+    ClassEdgesFixture,
     ConformanceFailure,
     ExploreFixture,
     RouteReadsFixture,
@@ -82,6 +83,7 @@ from .conformance import (
     check_embedding_contract,
     check_graph_explore_contract,
     check_graph_route_reads_contract,
+    check_mesh_graph_class_edges_contract,
     check_graph_writer_contract,
     check_graph_writer_delete_node_contract,
     check_graph_writer_edge_payloads_contract,
@@ -544,6 +546,7 @@ __all__ = [
     "over_limit",
     "unhonoured_scoping",
     # the interface surface (interfaces / results / conformance)
+    "ClassEdgesFixture",
     "ConformanceFailure",
     "ExploreFixture",
     "RouteReadsFixture",
@@ -552,6 +555,7 @@ __all__ = [
     "check_embedding_contract",
     "check_graph_explore_contract",
     "check_graph_route_reads_contract",
+    "check_mesh_graph_class_edges_contract",
     "check_graph_writer_contract",
     "check_graph_writer_delete_node_contract",
     "check_graph_writer_edge_payloads_contract",
