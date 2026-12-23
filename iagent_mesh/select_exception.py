@@ -8,8 +8,14 @@ exception to adopting `MeshOntology`, under three conditions:
 This module lets another repo's CI state the exception as data (`declare_select_exception`)
 and check conditions 1 and 2 against its source (`find_select_exception_findings`,
 `assert_select_exception_holds`). Condition 3 is DECLARED, not judged: each site records its
-class and, for a gated instance read, the gate's name. The checker never decides whether a
-gate is sound; `ungated_instance_sites` only lists what the declaration says is not covered.
+class and, for a gated instance read, a gate REFERENCE (an importable `module:function`
+string, not prose), the identity the gate checks (`GATE_IDENTITIES`: "person" or
+"declared_delegate"; a gate checking a service identity does not satisfy condition 3) and,
+optionally, the name of the flag the gate depends on (`condition`). The checker never decides
+whether a gate is sound. `ungated_instance_sites` lists what the declaration says is not
+covered: ungated sites, plus conditional gated sites unless their flag is reported on.
+`assert_gates_resolve` is the one function here that imports anything: it checks that each
+gate reference names a callable. `find_select_exception_findings` never imports.
 
 Like `sdk_adoption`, files are parsed with `ast` and never imported or executed.
 
@@ -28,12 +34,15 @@ through the helper". The checker does not read which URL the helper posts to.
 from __future__ import annotations
 
 import ast
+import importlib
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
 from iagent_mesh.sdk_adoption import _iter_py_files
 
 SELECT_SITE_KINDS = ("schema", "gated_instance", "ungated_instance")
+GATE_IDENTITIES = ("person", "declared_delegate")
 
 _SEND_NAMES = frozenset({"post", "get", "put", "patch", "request"})
 _FORM_KEYWORDS = frozenset({"data", "params", "content"})
@@ -44,8 +53,10 @@ class SelectSite:
     path: str
     function: str
     kind: str
-    gate: str = ""
+    gate: str = ""  # gated_instance only: importable "module:function" reference
     note: str = ""
+    identity: str = ""  # gated_instance only: one of GATE_IDENTITIES
+    condition: str = ""  # gated_instance only: name of the flag the gate depends on
 
 
 @dataclass(frozen=True)
@@ -56,11 +67,22 @@ class SelectException:
     exempt_senders: tuple[tuple[str, str, str], ...] = ()
 
 
+def _is_gate_ref(ref: str) -> bool:
+    mod, sep, fn = ref.partition(":")
+    return bool(sep) and all(
+        part.isidentifier() for part in (*mod.split("."), *fn.split("."))
+    )
+
+
 def declare_select_exception(helper_path, helper_function, sites, *, exempt_senders=()) -> SelectException:
     """Build a validated `SelectException`; raise ValueError listing every problem.
 
-    Every site needs a kind from `SELECT_SITE_KINDS`; a `gated_instance` site must name its gate
-    and no other kind may carry one. Paths and functions must be non-blank, a (path, function)
+    Every site needs a kind from `SELECT_SITE_KINDS`. A `gated_instance` site must carry a gate
+    that is an importable reference, `module:function` (dotted identifiers, then a qualname of
+    dotted identifiers), never prose; and an `identity` that is exactly "person" or
+    "declared_delegate" (a gate checking a service identity does not satisfy condition 3). It
+    may carry a non-blank `condition`, the flag the gate depends on. No other kind may carry a
+    gate, identity or condition. Paths and functions must be non-blank, a (path, function)
     may be declared once, a site may not be the helper itself, and each exempt sender needs a
     non-blank reason. `sites` may be any iterable; it is stored as a tuple.
     """
@@ -79,10 +101,26 @@ def declare_select_exception(helper_path, helper_function, sites, *, exempt_send
             problems.append(f"site {(s.path, s.function)!r}: path and function must be non-blank")
         if s.kind not in SELECT_SITE_KINDS:
             problems.append(f"site {s.path}::{s.function}: unknown kind {s.kind!r}")
-        elif s.kind == "gated_instance" and not s.gate.strip():
-            problems.append(f"site {s.path}::{s.function}: gated_instance needs a gate")
-        elif s.kind != "gated_instance" and s.gate:
-            problems.append(f"site {s.path}::{s.function}: gate given but kind is {s.kind!r}")
+        elif s.kind == "gated_instance":
+            where = f"site {s.path}::{s.function}"
+            if not s.gate.strip():
+                problems.append(f"{where}: gated_instance needs a gate")
+            elif not _is_gate_ref(s.gate):
+                problems.append(f"{where}: gate {s.gate!r} is not a 'module:function' reference")
+            if s.identity not in GATE_IDENTITIES:
+                problems.append(
+                    f"{where}: identity {s.identity!r} must be one of {GATE_IDENTITIES}; "
+                    "a gate checking a service identity does not satisfy condition 3")
+            if s.condition and not s.condition.strip():
+                problems.append(f"{where}: condition must not be blank")
+        else:
+            where = f"site {s.path}::{s.function}"
+            if s.gate:
+                problems.append(f"{where}: gate given but kind is {s.kind!r}")
+            if s.identity:
+                problems.append(f"{where}: identity given but kind is {s.kind!r}")
+            if s.condition:
+                problems.append(f"{where}: condition given but kind is {s.kind!r}")
         key = (s.path, s.function)
         if key in seen:
             problems.append(f"site {s.path}::{s.function}: declared more than once")
@@ -283,8 +321,46 @@ def assert_select_exception_holds(root, exception, *, paths=None) -> None:
         raise AssertionError("SELECT exception does not hold:\n" + "\n".join(lines))
 
 
-def ungated_instance_sites(exception) -> tuple[SelectSite, ...]:
-    """Return the sites the declaration names as `ungated_instance`, i.e. the ones condition 3
-    does not cover. This reads the declaration only; it never inspects source or judges a gate.
+def ungated_instance_sites(exception, *, flags_on: Collection[str] | None = None) -> tuple[SelectSite, ...]:
+    """Return, in declaration order, the sites condition 3 does not cover: every
+    `ungated_instance` site, plus every `gated_instance` site with a `condition` unless
+    `flags_on` is given and contains that condition. With `flags_on=None` every conditional
+    site is listed. A bare str for `flags_on` raises ValueError. This reads the declaration
+    only; it never inspects source or judges a gate.
     """
-    return tuple(s for s in exception.sites if s.kind == "ungated_instance")
+    if isinstance(flags_on, str):
+        raise ValueError("flags_on must be a collection of flag names, not a str")
+    return tuple(
+        s for s in exception.sites
+        if s.kind == "ungated_instance"
+        or (s.kind == "gated_instance" and s.condition and (flags_on is None or s.condition not in flags_on))
+    )
+
+
+def assert_gates_resolve(exception) -> None:
+    """Import each gated site's gate reference and require a callable; raise one AssertionError
+    listing every failure, one line per site as "path::function: gate 'mod:fn' <reason>". The
+    reasons are: the module did not import, the attribute is missing, or the target is not
+    callable. This imports code, which is why it is separate from the findings functions.
+    """
+    lines = []
+    for s in exception.sites:
+        if s.kind != "gated_instance":
+            continue
+        mod, _, fn = s.gate.partition(":")
+        prefix = f"{s.path}::{s.function}: gate {s.gate!r}"
+        try:
+            target = importlib.import_module(mod)
+        except Exception as e:  # any import-time failure is a failure to resolve
+            lines.append(f"{prefix} module did not import ({type(e).__name__}: {e})")
+            continue
+        try:
+            for part in fn.split("."):
+                target = getattr(target, part)
+        except AttributeError:
+            lines.append(f"{prefix} attribute is missing")
+            continue
+        if not callable(target):
+            lines.append(f"{prefix} target is not callable")
+    if lines:
+        raise AssertionError("SELECT exception gates do not resolve:\n" + "\n".join(lines))

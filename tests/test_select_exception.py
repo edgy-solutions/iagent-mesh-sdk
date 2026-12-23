@@ -6,6 +6,8 @@ import pytest
 
 from iagent_mesh.select_exception import (
     SelectSite,
+    GATE_IDENTITIES,
+    assert_gates_resolve,
     assert_select_exception_holds,
     declare_select_exception,
     find_select_exception_findings,
@@ -264,8 +266,8 @@ def test_declare_rules():
             declare_select_exception("h.py", "helper", sites, **kw)
         return str(e.value)
     assert "unknown kind" in bad([S("a.py", "f", "weird")])
-    assert "needs a gate" in bad([S("a.py", "f", "gated_instance")])
-    assert "gate given" in bad([S("a.py", "f", "schema", gate="g")])
+    assert "needs a gate" in bad([S("a.py", "f", "gated_instance", identity="person")])
+    assert "gate given" in bad([S("a.py", "f", "schema", gate=GOOD)])
     assert "more than once" in bad([S("a.py", "f", "schema"), S("a.py", "f", "ungated_instance")])
     assert "non-blank" in bad([S("", "f", "schema")])
     assert "non-blank" in bad([S("a.py", " ", "schema")])
@@ -273,17 +275,93 @@ def test_declare_rules():
     assert "helper path and function" in str(pytest.raises(ValueError, declare_select_exception, "h.py", " ", []).value)
     assert "helper itself" in bad([S("h.py", "helper", "schema")])
     assert "reason" in bad([], exempt_senders=[("a.py", "f", " ")])
-    msg = bad([S("a.py", "f", "weird"), S("a.py", "g", "gated_instance")])
+    msg = bad([S("a.py", "f", "weird"), S("a.py", "g", "gated_instance", identity="person")])
     assert "unknown kind" in msg and "needs a gate" in msg
     ok = declare_select_exception("h.py", "helper", iter([S("a.py", "f", "schema")]))
     assert isinstance(ok.sites, tuple)
 
 
+GOOD = "iagent_mesh.select_exception:declare_select_exception"
+
+
+def _gated(f="b", **kw):
+    kw = {"gate": GOOD, "identity": "person", **kw}
+    return SelectSite("a.py", f, "gated_instance", **kw)
+
+
+def _bad(*sites):
+    with pytest.raises(ValueError) as e:
+        declare_select_exception("h.py", "helper", sites)
+    return str(e.value)
+
+
+def test_gate_must_be_a_reference():
+    assert "not a 'module:function' reference" in _bad(_gated(gate="can_read per declared document"))
+    assert "not a 'module:function' reference" in _bad(_gated(gate="iagent.policy.can_read"))
+    assert "not a 'module:function' reference" in _bad(_gated(gate="a..b:f"))
+    assert "not a 'module:function' reference" in _bad(_gated(gate="a.b:f..g"))
+    assert "not a 'module:function' reference" in _bad(_gated(gate="a.b:"))
+    ok = declare_select_exception("h.py", "helper", [_gated(gate="iagent.policy:Cls.can_read")])
+    assert ok.sites[0].gate == "iagent.policy:Cls.can_read"
+
+
+def test_identity_rules():
+    assert GATE_IDENTITIES == ("person", "declared_delegate")
+    m = _bad(_gated(identity="service"))
+    assert "service" in m and "does not satisfy condition 3" in m
+    assert "identity" in _bad(_gated(identity=""))
+    assert "identity given" in _bad(SelectSite("a.py", "f", "schema", identity="person"))
+    assert "identity given" in _bad(SelectSite("a.py", "f", "ungated_instance", identity="person"))
+    for ident in GATE_IDENTITIES:
+        declare_select_exception("h.py", "helper", [_gated(identity=ident)])
+
+
+def test_condition_rules():
+    assert "condition given" in _bad(SelectSite("a.py", "f", "ungated_instance", condition="FLAG"))
+    assert "condition given" in _bad(SelectSite("a.py", "f", "schema", condition="FLAG"))
+    assert "condition must not be blank" in _bad(_gated(condition="  "))
+    ok = declare_select_exception("h.py", "helper", [_gated(condition="FLAG")])
+    assert ok.sites[0].condition == "FLAG"
+
+
+def test_all_refusals_are_collected():
+    m = _bad(_gated("x", gate="prose here", identity="service"), _gated("y", condition=" "))
+    assert "not a 'module:function'" in m and "service" in m and "must not be blank" in m
+
+
 def test_ungated_instance_sites():
     S = SelectSite
     ex = declare_select_exception("h.py", "h", [
-        S("a.py", "a", "schema"), S("a.py", "b", "gated_instance", gate="g"), S("a.py", "c", "ungated_instance")])
-    assert [s.function for s in ungated_instance_sites(ex)] == ["c"]
+        S("a.py", "a", "schema"), _gated("b"), S("a.py", "c", "ungated_instance"),
+        _gated("d", condition="FLAG"), _gated("e", condition="OTHER")])
+    names = lambda **kw: [s.function for s in ungated_instance_sites(ex, **kw)]
+    assert names() == ["c", "d", "e"]
+    assert names(flags_on=["FLAG"]) == ["c", "e"]
+    assert names(flags_on={"FLAG", "OTHER"}) == ["c"]
+    assert names(flags_on=[]) == ["c", "d", "e"]
+    with pytest.raises(ValueError):
+        ungated_instance_sites(ex, flags_on="FLAG")
+
+
+def test_assert_gates_resolve():
+    def ex(*gates):
+        return declare_select_exception("h.py", "h", [_gated(f"f{i}", gate=g) for i, g in enumerate(gates)])
+    assert_gates_resolve(ex(GOOD, "iagent_mesh.select_exception:SelectSite.__init__"))
+    assert_gates_resolve(declare_select_exception("h.py", "h", [SelectSite("a.py", "s", "schema")]))
+    with pytest.raises(AssertionError, match="module did not import"):
+        assert_gates_resolve(ex("no_such_module_xyz:f"))
+    with pytest.raises(AssertionError, match="attribute is missing"):
+        assert_gates_resolve(ex("iagent_mesh.select_exception:nope"))
+    with pytest.raises(AssertionError, match="target is not callable"):
+        assert_gates_resolve(ex("iagent_mesh.select_exception:SELECT_SITE_KINDS"))
+    with pytest.raises(AssertionError) as e:
+        assert_gates_resolve(ex(GOOD, "no_such_module_xyz:f", "iagent_mesh.select_exception:nope",
+                                "iagent_mesh.select_exception:SELECT_SITE_KINDS"))
+    lines = str(e.value).splitlines()[1:]
+    assert len(lines) == 3
+    assert lines[0].startswith("a.py::f1: gate 'no_such_module_xyz:f' module did not import")
+    assert lines[1] == "a.py::f2: gate 'iagent_mesh.select_exception:nope' attribute is missing"
+    assert lines[2].endswith("target is not callable")
 
 
 def test_assert_lists_every_finding(tmp_path):
@@ -310,13 +388,16 @@ MAIN = "agent_fleet/ontology_service/main.py"
 @pytest.mark.skipif(not (NEIGHBOUR / MAIN).is_file(), reason="invincible-agent not present")
 def test_invincible_agent_ontology_service_declaration():
     S = SelectSite
-    gate = "can_read per declared document (only while ENABLE_AGENTIC_AUTH is on)"
     sites = [S(MAIN, f, "schema") for f in (
         "_get_active_ontology_classes", "_check_jena_populated", "resolve", "classify_legacy_table", "classes")]
     sites += [
-        S(MAIN, "_filter_sustainment_candidates", "gated_instance", gate="visible_notice_ids"),
-        S(MAIN, "resolve_instance", "gated_instance", gate="_filter_sustainment_candidates"),
-        S(MAIN, "declared_query_route", "gated_instance", gate=gate),
+        S(MAIN, "_filter_sustainment_candidates", "gated_instance",
+          gate="agent_fleet.ontology_service.main:visible_notice_ids", identity="person"),
+        S(MAIN, "resolve_instance", "gated_instance",
+          gate="agent_fleet.ontology_service.main:_filter_sustainment_candidates", identity="person"),
+        S(MAIN, "declared_query_route", "gated_instance",
+          gate="agent_fleet.ontology_service.main:can_read", identity="person",
+          condition="ENABLE_AGENTIC_AUTH", note="can_read per declared document"),
         S(MAIN, "_match_docs_subject", "ungated_instance", note="gated on the /resolve path, not on /fill_slots"),
         S(MAIN, "instances_by_property", "ungated_instance"),
         S(MAIN, "page_for_subject_route", "ungated_instance"),
