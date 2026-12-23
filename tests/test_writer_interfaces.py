@@ -128,9 +128,11 @@ def test_MeshGraphWriter_declares_write_and_delete_as_the_write_half():
     Lane 1 moving the ingest node off `Neo4jIngestGraph`. AMENDED AGAIN 2026-10-01, opening v0.9.7
     scope: `has_node` and `delete_node` joined as the read and cleanup halves `write_node`'s own
     docstring left open, named as a thing that could follow on its own packet back — this is that
-    packet, on the architect's own order."""
+    packet, on the architect's own order. AMENDED AGAIN 2026-12-22: `edge_payloads` joined as a new
+    method, the registrar's read-back of the edge it has just written."""
     assert {n for n in dir(MeshGraphWriter) if not n.startswith("_")} == {
         "write_edge", "delete_edges", "has_edges", "write_node", "has_node", "delete_node",
+        "edge_payloads",
     }
 
 

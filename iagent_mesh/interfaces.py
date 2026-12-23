@@ -1832,6 +1832,11 @@ class MeshGraphWriter(Protocol):
     node is absent", which may already have been true. It is keyed on ``(label, id)`` for the same
     reason ``has_node`` is: that pair is this Protocol's whole notion of a node's identity, stated
     once by ``write_node`` and reused rather than re-invented by its two siblings.
+
+    **AMENDED AGAIN, 2026-12-22.** ``edge_payloads`` joined as a new method, for the registrar's
+    read-back of the predicate edge it has just written. Because this Protocol is
+    ``runtime_checkable``, an implementation without ``edge_payloads`` stops passing
+    ``isinstance(x, MeshGraphWriter)``.
     """
 
     def write_edge(
@@ -1876,6 +1881,40 @@ class MeshGraphWriter(Protocol):
         edge matches, ``outcome="empty"`` when none do — never a bare ``bool``, so "determined
         absent" stays distinguishable from "could not determine" the same way every other read in
         this SDK keeps that distinction.
+        """
+
+    def edge_payloads(
+        self,
+        initiator: Initiator,
+        *,
+        identity_filter: EdgeIdentityFilter,
+        fields: Sequence[str],
+    ) -> MeshResult:
+        """The payload of every edge matching ``identity_filter``, limited to ``fields``. Person
+        or delegate only: ``initiator.require_person_or_delegate("graph.edge_payloads")`` refuses
+        a service by raising :class:`ServiceIdentityRefused`.
+
+        **ADDED 2026-12-22**, for the registrar's read-back of the edge it has just written. It
+        reads the writer's own writes (read-your-own-write), the same reason ``has_edges`` lives
+        here and not on :class:`MeshGraph`. It is a new method, not a new argument on
+        ``has_edges``, because this Protocol has shipped.
+
+        ``fields`` names the payload keys to return. It must be non-empty, every entry non-blank,
+        with no duplicates; otherwise ``ValueError`` names the problem, raised BEFORE the store is
+        asked. A bare ``str`` is a ``ValueError`` too: it is not a sequence of names.
+
+        One row per matching edge: ``{"subject", "verb", "object", "key", "payload"}``. ``payload``
+        is a dict of ONLY the requested fields the edge carries, values as stored (strings, as
+        ``write_edge`` takes them). A requested field the edge does not carry is ABSENT from
+        ``payload``, not ``None``. A key that was not requested never appears. Rows are ordered by
+        ``(subject, verb, object, key)``.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more edges match | one or more, each a dict of ``subject``, ``verb``, ``object``, ``key`` and ``payload`` | none |
+        | ``empty`` | the store was asked and no edge matches | none | none |
+        | ``failed`` | the store was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
         """
 
     def write_node(
@@ -2255,6 +2294,53 @@ class MeshOntologyWriter(Protocol):
         """
 
 
+@runtime_checkable
+class MeshCatalogueWriter(Protocol):
+    """A catalogue write for a tool's properties. Added 2026-12-22 for the invincible-agent
+    registrar, which writes a tool's properties to the catalogue when the tool registers.
+
+    It is a sibling of :class:`MeshCatalogue`, not a method on it, because the read Protocols stay
+    read-only (see "the write half, ruled 2026-09-27"). It has one method, ``write_tool``. URNs
+    are opaque: carried and compared, never parsed, as :class:`MeshCatalogue` says.
+    """
+
+    def write_tool(
+        self,
+        initiator: Initiator,
+        *,
+        urn: str,
+        description: str = "",
+        properties: Mapping[str, str] = MappingProxyType({}),
+    ) -> MeshWriteResult:
+        """Write a tool's description and custom properties to the catalogue, keyed by ``urn``.
+        The DataHub implementation maps this to one properties aspect on the tool's model entity.
+
+        Person or delegate only: ``initiator.require_person_or_delegate(...)``. A service is
+        refused by raising :class:`ServiceIdentityRefused`.
+
+        UPSERT BY URN, AND IT REPLACES. A second write to the same ``urn`` replaces the
+        description and the WHOLE property map. A key present in the first write and absent from
+        the second is gone afterwards. It never merges, because a tool registered again with
+        fewer properties must not keep stale ones. An empty ``description`` means no description.
+
+        ``ValueError`` is raised BEFORE the store is asked when ``urn`` is blank, when any
+        property key is blank, or when any property value is not a ``str``. A bool or an int is
+        refused, not coerced.
+
+        This does NOT check that ``urn`` names a known tool or class. The catalogue holds what it
+        is given.
+
+        | outcome | when | detail |
+        |---|---|---|
+        | ``written`` | the catalogue accepted the write | none |
+        | ``failed`` | the catalogue was asked and raised or answered with an error | required |
+        | ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | required |
+
+        ``refused`` is not returned: identity and input failures raise. ``written_without_vector``
+        never applies, because nothing here carries a vector.
+        """
+
+
 # ── the governed query path: MeshGraphExplore, DRAFT — docs/governed_query_path_spec.md ────────
 
 
@@ -2602,17 +2688,24 @@ class MeshGraphRouteReads(Protocol):
         *,
         label: str,
         equals: Mapping[str, object] = MappingProxyType({}),
+        absent: Sequence[str] = (),
         order_by: Optional[str] = None,
         descending: bool = False,
         cursor: Optional[str] = None,
     ) -> MeshResult:
         """Identities of the entities with ``label`` whose properties equal every pair in
-        ``equals`` (exact ``==``, all must match) that the initiator may read. An empty ``equals``
-        is no filter.
+        ``equals`` (exact ``==``, all must match) and that have no value for every property named
+        in ``absent``, that the initiator may read. An empty ``equals`` and an empty ``absent``
+        are each no filter. In Neo4j terms ``absent`` is ``IS NULL``: a null property and a
+        missing one are the same.
 
-        After ``require_person``: a key of ``equals`` not in ``MATCH_PROPERTIES.get(label, ())``
-        raises ``ValueError`` naming the property and the label, and so does an ``order_by`` not
-        in ``ORDER_PROPERTIES.get(label, ())``. A ``cursor`` is checked as described on the class.
+        After ``require_person``: a key of ``equals`` or a name in ``absent`` not in
+        ``MATCH_PROPERTIES.get(label, ())`` raises ``ValueError`` naming the property and the
+        label, and so does an ``order_by`` not in ``ORDER_PROPERTIES.get(label, ())``. A name in
+        both ``equals`` and ``absent``, a blank name in ``absent``, and an ``absent`` that is a
+        bare ``str`` (so that ``absent="x"`` is never read as a set of characters) each raise
+        ``ValueError``. A ``cursor`` is checked as described on the class, and is bound to
+        ``absent`` as it is to ``equals``.
 
         **Order.** With ``order_by``, by that property (descending if asked), ties broken by uri
         ascending; an entity without the property sorts after every entity that has it, in either
