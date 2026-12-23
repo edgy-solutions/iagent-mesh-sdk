@@ -40,6 +40,8 @@ from .interfaces import (
     ClosureStep,
     CursorRefused,
     DelegateIdentityRefused,
+    EdgeIdentity,
+    EdgeIdentityFilter,
     ExplorePage,
     Initiator,
     MeshCatalogue,
@@ -71,6 +73,7 @@ __all__ = [
     "check_graph_writer_contract",
     "check_vectors_writer_contract",
     "check_graph_writer_has_edges_contract",
+    "check_graph_writer_edge_payloads_contract",
     "check_graph_writer_key_only_delete_contract",
     "check_vectors_writer_delete_contract",
     "check_graph_writer_write_node_contract",
@@ -1151,6 +1154,119 @@ def check_graph_writer_has_edges_contract(
         _fail(op, f"a filter matching nothing the fixture ever wrote produced "
                   f"{absent.outcome!r}, not 'empty'. A check that answers regardless of what "
                   f"was actually written cannot prove presence OR absence")
+
+
+def check_graph_writer_edge_payloads_contract(
+    *,
+    call_write_edge: Callable[[], MeshWriteResult],
+    written_identity: EdgeIdentity,
+    written_payload: Mapping[str, str],
+    call_edge_payloads: Callable[[EdgeIdentityFilter, Sequence[str]], MeshResult],
+    unwritten_filter: EdgeIdentityFilter,
+    call_edge_payloads_as_service: Callable[[], object] | None = None,
+) -> None:
+    """The `edge_payloads` contract: the read returns exactly the requested payload fields the
+    edge carries, nothing else, and discriminates written from unwritten.
+
+    `call_write_edge` writes one edge whose payload is `written_payload` (at least three keys) at
+    `written_identity`. `call_edge_payloads` reads with a filter and a field list.
+    `unwritten_filter` matches nothing the fixture wrote. `call_edge_payloads_as_service`, if
+    given, makes the same read as a service and must raise `ServiceIdentityRefused`.
+    """
+    op = "graph.edge_payloads"
+
+    if len(written_payload) < 3:
+        raise ValueError(
+            f"{op}: written_payload needs at least 3 keys so one can be left unrequested and one "
+            f"requested, got {len(written_payload)}"
+        )
+
+    written = call_write_edge()
+    if not written.applied:
+        _fail(op, f"the write itself did not apply: outcome={written.outcome!r} "
+                  f"detail={written.detail!r} — nothing to verify edge_payloads against")
+
+    keys = list(written_payload)
+    unrequested = keys[-1]
+    never_written = "never_written_field"
+    while never_written in written_payload:
+        never_written += "_"
+    requested = keys[:-1] + [never_written]
+    expected = {k: written_payload[k] for k in keys[:-1]}
+    full_filter = EdgeIdentityFilter(
+        subject=written_identity.subject, verb=written_identity.verb,
+        object=written_identity.object, key=written_identity.key,
+    )
+
+    present = call_edge_payloads(full_filter, requested)
+    absent = call_edge_payloads(unwritten_filter, requested)
+
+    assert_fixture_discriminates(
+        f"{op} matching vs non-matching filter", present, absent, describe=lambda r: r.outcome
+    )
+
+    if present.outcome != "answered":
+        _fail(op, f"a full four-field filter for the edge just written produced "
+                  f"{present.outcome!r}, not 'answered'. The write reported success and "
+                  f"edge_payloads disagrees")
+    if len(present.rows) != 1:
+        _fail(op, f"a full four-field filter matches one edge but produced {len(present.rows)} "
+                  f"rows")
+    row = present.rows[0]
+    if not isinstance(row, Mapping):
+        _fail(op, f"a row must be a mapping of subject, verb, object, key and payload, got "
+                  f"{type(row).__name__}")
+    for name in ("subject", "verb", "object", "key"):
+        if row.get(name) != getattr(written_identity, name):
+            _fail(op, f"row {name}={row.get(name)!r} is not the written edge's "
+                      f"{getattr(written_identity, name)!r}")
+    if "payload" not in row:
+        _fail(op, "the row has no 'payload': it carries identity only, as has_edges rows do")
+    payload = row["payload"]
+    if payload != expected:
+        extra = sorted(set(payload) - set(expected)) if isinstance(payload, Mapping) else []
+        hint = ""
+        if unrequested in extra:
+            hint = f" The unrequested key {unrequested!r} came back: `fields` was ignored."
+        if never_written in extra:
+            hint += (f" The never-written key {never_written!r} came back: a missing field must "
+                     f"be absent, not filled in.")
+        _fail(op, f"payload is {payload!r}, expected exactly the requested fields the edge "
+                  f"carries, {expected!r}.{hint}")
+
+    if absent.outcome != "empty":
+        _fail(op, f"a filter matching nothing the fixture ever wrote produced "
+                  f"{absent.outcome!r}, not 'empty'. A read that answers regardless of what was "
+                  f"written cannot prove presence OR absence")
+    if absent.rows:
+        _fail(op, f"an 'empty' result carried {len(absent.rows)} rows")
+
+    for label, bad in (
+        ("an empty list", []),
+        ("a blank name", [""]),
+        ("a duplicate name", ["a", "a"]),
+        ("a bare str", "endpoint_url"),
+    ):
+        try:
+            call_edge_payloads(full_filter, bad)
+        except ValueError:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"fields={bad!r} ({label}) must raise ValueError, got "
+                      f"{type(exc).__name__}: {exc}")
+        _fail(op, f"fields={bad!r} ({label}) was accepted; it must raise ValueError before the "
+                  f"store is asked")
+
+    if call_edge_payloads_as_service is not None:
+        try:
+            call_edge_payloads_as_service()
+        except ServiceIdentityRefused:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"a SERVICE must be refused with ServiceIdentityRefused, got "
+                      f"{type(exc).__name__}: {exc}")
+        else:
+            _fail(op, "accepted a SERVICE identity; edge_payloads is person-or-delegate only")
 
 
 def check_graph_writer_key_only_delete_contract(

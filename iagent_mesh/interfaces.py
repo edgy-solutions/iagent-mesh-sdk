@@ -1777,6 +1777,11 @@ class MeshGraphWriter(Protocol):
     node is absent", which may already have been true. It is keyed on ``(label, id)`` for the same
     reason ``has_node`` is: that pair is this Protocol's whole notion of a node's identity, stated
     once by ``write_node`` and reused rather than re-invented by its two siblings.
+
+    **AMENDED AGAIN, 2026-12-22.** ``edge_payloads`` joined as a new method, for the registrar's
+    read-back of the predicate edge it has just written. Because this Protocol is
+    ``runtime_checkable``, an implementation without ``edge_payloads`` stops passing
+    ``isinstance(x, MeshGraphWriter)``.
     """
 
     def write_edge(
@@ -1821,6 +1826,40 @@ class MeshGraphWriter(Protocol):
         edge matches, ``outcome="empty"`` when none do — never a bare ``bool``, so "determined
         absent" stays distinguishable from "could not determine" the same way every other read in
         this SDK keeps that distinction.
+        """
+
+    def edge_payloads(
+        self,
+        initiator: Initiator,
+        *,
+        identity_filter: EdgeIdentityFilter,
+        fields: Sequence[str],
+    ) -> MeshResult:
+        """The payload of every edge matching ``identity_filter``, limited to ``fields``. Person
+        or delegate only: ``initiator.require_person_or_delegate("graph.edge_payloads")`` refuses
+        a service by raising :class:`ServiceIdentityRefused`.
+
+        **ADDED 2026-12-22**, for the registrar's read-back of the edge it has just written. It
+        reads the writer's own writes (read-your-own-write), the same reason ``has_edges`` lives
+        here and not on :class:`MeshGraph`. It is a new method, not a new argument on
+        ``has_edges``, because this Protocol has shipped.
+
+        ``fields`` names the payload keys to return. It must be non-empty, every entry non-blank,
+        with no duplicates; otherwise ``ValueError`` names the problem, raised BEFORE the store is
+        asked. A bare ``str`` is a ``ValueError`` too: it is not a sequence of names.
+
+        One row per matching edge: ``{"subject", "verb", "object", "key", "payload"}``. ``payload``
+        is a dict of ONLY the requested fields the edge carries, values as stored (strings, as
+        ``write_edge`` takes them). A requested field the edge does not carry is ABSENT from
+        ``payload``, not ``None``. A key that was not requested never appears. Rows are ordered by
+        ``(subject, verb, object, key)``.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more edges match | one or more, each a dict of ``subject``, ``verb``, ``object``, ``key`` and ``payload`` | none |
+        | ``empty`` | the store was asked and no edge matches | none | none |
+        | ``failed`` | the store was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
         """
 
     def write_node(
