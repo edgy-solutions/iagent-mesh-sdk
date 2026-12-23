@@ -1161,6 +1161,8 @@ def check_graph_writer_edge_payloads_contract(
     call_write_edge: Callable[[], MeshWriteResult],
     written_identity: EdgeIdentity,
     written_payload: Mapping[str, str],
+    call_write_second_edge: Callable[[], MeshWriteResult],
+    second_identity: EdgeIdentity,
     call_edge_payloads: Callable[[EdgeIdentityFilter, Sequence[str]], MeshResult],
     unwritten_filter: EdgeIdentityFilter,
     call_edge_payloads_as_service: Callable[[], object] | None = None,
@@ -1172,6 +1174,12 @@ def check_graph_writer_edge_payloads_contract(
     `written_identity`. `call_edge_payloads` reads with a filter and a field list.
     `unwritten_filter` matches nothing the fixture wrote. `call_edge_payloads_as_service`, if
     given, makes the same read as a service and must raise `ServiceIdentityRefused`.
+
+    ORDER: `call_write_second_edge` writes a second edge at `second_identity`, AFTER the first. It
+    must share `written_identity.subject` and must sort BEFORE `written_identity` on `(subject,
+    verb, object, key)`, so that write order and documented order differ; the arm reads both
+    with the subject alone and requires them in sorted order. A fixture that cannot tell sorted
+    order from write order is a ValueError.
     """
     op = "graph.edge_payloads"
 
@@ -1181,10 +1189,23 @@ def check_graph_writer_edge_payloads_contract(
             f"requested, got {len(written_payload)}"
         )
 
+    def order_key(i: EdgeIdentity) -> tuple[str, str, str, str]:
+        return (i.subject, i.verb, i.object, i.key)
+
+    if second_identity.subject != written_identity.subject:
+        raise ValueError(f"{op}: second_identity must share written_identity's subject")
+    if not order_key(second_identity) < order_key(written_identity):
+        raise ValueError(f"{op}: second_identity must sort before written_identity, so write "
+                         f"order and documented order differ")
+
     written = call_write_edge()
     if not written.applied:
         _fail(op, f"the write itself did not apply: outcome={written.outcome!r} "
                   f"detail={written.detail!r} — nothing to verify edge_payloads against")
+    second = call_write_second_edge()
+    if not second.applied:
+        _fail(op, f"the second write did not apply: outcome={second.outcome!r} "
+                  f"detail={second.detail!r}")
 
     keys = list(written_payload)
     unrequested = keys[-1]
@@ -1241,9 +1262,21 @@ def check_graph_writer_edge_payloads_contract(
     if absent.rows:
         _fail(op, f"an 'empty' result carried {len(absent.rows)} rows")
 
+    both = call_edge_payloads(EdgeIdentityFilter(subject=written_identity.subject), requested)
+    if both.outcome != "answered" or len(both.rows) != 2:
+        _fail(op, f"a subject-only filter matches two edges but produced {both.outcome!r} with "
+                  f"{len(both.rows)} rows")
+    got = [tuple(r.get(n) if isinstance(r, Mapping) else None
+                 for n in ("subject", "verb", "object", "key")) for r in both.rows]
+    want = [order_key(second_identity), order_key(written_identity)]
+    if got != want:
+        _fail(op, f"rows are not ordered by (subject, verb, object, key): got {got!r}, "
+                  f"expected {want!r}")
+
     for label, bad in (
         ("an empty list", []),
         ("a blank name", [""]),
+        ("a whitespace-only name", ["  "]),
         ("a duplicate name", ["a", "a"]),
         ("a bare str", "endpoint_url"),
     ):
