@@ -726,6 +726,25 @@ class DoesNotRecordAnOutwardNeighbour(_Dirs):
         return super()._gate(who, found)
 
 
+def _wrong_record_on_an_outward_neighbour(name, **bad):
+    rec = _record_of(**bad)
+
+    def _gate(self, who, found):
+        if self._dir != "out":
+            return _Dirs._gate(self, who, found)
+        passed = [u for u in found if self._may_read(who, u)]
+        if len(passed) != len(found):
+            rec(self, who, len(found) - len(passed))
+        return passed
+    return type(name, (_Dirs,), {"_gate": _gate})
+
+
+OutwardRecordNamesTheWrongSubject = _wrong_record_on_an_outward_neighbour(
+    "OutwardRecordNamesTheWrongSubject", subject="mallory")
+OutwardRecordNamesTheWrongOperation = _wrong_record_on_an_outward_neighbour(
+    "OutwardRecordNamesTheWrongOperation", operation="graph.route.find")
+
+
 DEFECTS = [
     (IgnoresDirection, r"direction: 'in' returned an entity that start points to"),
     (IgnoresRelationship, r"relationship: a neighbour by 'MENTIONS' was returned"),
@@ -786,6 +805,8 @@ DEFECTS = [
     (ValidatesBeforeTheIdentityOfAService, r"C3: a service with a blank of_identity must be refused"),
     (GatesOnlyInward, r"C1: reader's 'out' neighbours hold hidden_out_uri"),
     (DoesNotRecordAnOutwardNeighbour, r"C2: one hidden 'out' neighbour was gated out"),
+    (OutwardRecordNamesTheWrongSubject, r"C2: one hidden 'out' neighbour was gated out"),
+    (OutwardRecordNamesTheWrongOperation, r"C2: one hidden 'out' neighbour was gated out"),
 ]
 
 
