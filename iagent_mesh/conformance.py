@@ -30,6 +30,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
+from pydantic import BaseModel, ConfigDict, model_validator
+
 from .ingest import ArtifactRevision
 from .interfaces import (
     MESH_COLLECTION_META,
@@ -63,6 +65,8 @@ __all__ = [
     "assert_fixture_discriminates",
     "check_offline",
     "check_mesh_graph_service_read_reveals_no_instance",
+    "ClassesNamedFixture",
+    "check_mesh_graph_classes_named_contract",
     "check_live",
     "check_ontology_contract",
     "check_writer_offline",
@@ -246,9 +250,9 @@ def check_mesh_graph_service_read_reveals_no_instance(
 ) -> None:
     """A service-identity schema read answers from schema only: no instance identifier appears.
 
-    ``operations`` maps each of the seven ``MESH_GRAPH_SERVICE_READS`` names to a call taking an
+    ``operations`` maps each of the eight ``MESH_GRAPH_SERVICE_READS`` names to a call taking an
     initiator; the keys must equal that set exactly, because an implementation of the Protocol
-    implements all seven and a partial list is how the arm gets skipped.
+    implements all eight and a partial list is how the arm gets skipped.
 
     ``instance_identifiers`` are instance identifiers the fixture store really holds. The
     fixture calls for ``labels_for`` and ``ancestors_batch`` should pass some of them in as
@@ -261,12 +265,17 @@ def check_mesh_graph_service_read_reveals_no_instance(
 
     Every row of every service read is scanned deeply, and by SUBSTRING, so an identifier written
     inside a label or inside a JSON string such as ``slots`` is caught.
+
+    ONE EXCEPTION, by design: ``classes_named`` echoes the caller's own input in each row's
+    ``name``, and the fixture is told to pass an instance uri in. The echo is the caller's own
+    string, not something the store revealed, so for that read only the other fields of a row
+    (``uris``) are scanned.
     """
     arm = "check_mesh_graph_service_read_reveals_no_instance"
     expected = set(MESH_GRAPH_SERVICE_READS)
     given = set(operations)
     if given != expected:
-        _fail(arm, f"operations must be exactly the seven schema reads; missing "
+        _fail(arm, f"operations must be exactly the eight schema reads; missing "
                    f"{sorted(expected - given)}, extra {sorted(given - expected)}")
     ids = list(instance_identifiers)
     if not ids:
@@ -295,7 +304,11 @@ def check_mesh_graph_service_read_reveals_no_instance(
                         "reads")
         if not isinstance(out, MeshResult):
             _fail(name, f"returned {type(out).__name__} to a service, not MeshResult")
-        for text in _strings_in(list(out.rows)):
+        scanned = list(out.rows)
+        if name == "classes_named":
+            scanned = [{k: v for k, v in r.items() if k != "name"} if isinstance(r, Mapping) else r
+                       for r in scanned]
+        for text in _strings_in(scanned):
             for ident in ids:
                 if ident in text:
                     _fail(name, f"a service read revealed instance identifier {ident!r} "
@@ -305,6 +318,215 @@ def check_mesh_graph_service_read_reveals_no_instance(
     if not answered_any:
         _fail(arm, "no service read answered with a row, so the arm proved nothing; give the "
                    "fixture schema content at least one read returns")
+
+
+# ── classes_named, ordered 2026-12-22 ───────────────────────────────────────────────────────
+
+
+class ClassesNamedFixture(BaseModel):
+    """What :func:`check_mesh_graph_classes_named_contract` needs from the implementer's store.
+
+    A CURIE is ``prefix:Local``; it matches a class whose uri ends with ``/prefix#Local``. The
+    store must hold exactly these, besides anything else the implementer likes:
+
+    - ``class_uri``: a class, labelled; and ``unique_curie``, matching only ``unique_curie_uri``,
+      another labelled class.
+    - ``ambiguous_curie``: matches two classes in two namespaces, ``ambiguous_uris``.
+    - ``shadowed_curie``: matches the class ``shadowed_class_uri`` AND ends the uri of the
+      INSTANCE ``shadowed_instance_uri``. The read must return the class and not the instance.
+    - ``instance_only_curie``: ends only the uri of the instance ``instance_only_uri``; no class.
+    - ``unlabelled_class_uri``: a class with no label.
+    - ``lookalike_curie``: no class ends in ``/prefix#Local``, but the class ``lookalike_uri``
+      ends in ``xprefix#Local`` (the same local part, a namespace that merely ends in the
+      prefix's letters).
+    - ``iri_name``: contains ``"://"``, equals no class, and its tail is some class's
+      ``/prefix#Local``.
+    - ``absent_name``: names nothing.
+
+    Frozen. The model refuses a set of values that could not tell a defect from a correct read.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    class_uri: str
+    unique_curie: str
+    unique_curie_uri: str
+    ambiguous_curie: str
+    ambiguous_uris: tuple[str, str]
+    shadowed_curie: str
+    shadowed_class_uri: str
+    shadowed_instance_uri: str
+    instance_only_curie: str
+    instance_only_uri: str
+    unlabelled_class_uri: str
+    lookalike_curie: str
+    lookalike_uri: str
+    iri_name: str
+    iri_tail_class_uri: str
+    absent_name: str
+
+    @staticmethod
+    def _split(curie: str) -> tuple[str, str]:
+        prefix, _, local = curie.partition(":")
+        return prefix, local
+
+    @model_validator(mode="after")
+    def _discriminates(self) -> "ClassesNamedFixture":
+        curies = {
+            "unique_curie": (self.unique_curie, self.unique_curie_uri),
+            "ambiguous_curie": (self.ambiguous_curie, self.ambiguous_uris[0]),
+            "ambiguous_curie (second)": (self.ambiguous_curie, self.ambiguous_uris[1]),
+            "shadowed_curie (class)": (self.shadowed_curie, self.shadowed_class_uri),
+            "shadowed_curie (instance)": (self.shadowed_curie, self.shadowed_instance_uri),
+            "instance_only_curie": (self.instance_only_curie, self.instance_only_uri),
+            "iri_name's tail": (None, self.iri_tail_class_uri),
+        }
+        for label, (curie, uri) in curies.items():
+            if curie is None:
+                continue
+            if "://" in curie or ":" not in curie:
+                raise ValueError(f"{label}: {curie!r} must be a prefix:Local CURIE, not an IRI")
+            prefix, local = self._split(curie)
+            if not prefix.strip() or not local.strip():
+                raise ValueError(f"{label}: {curie!r} has a blank side")
+            if not uri.endswith(f"/{prefix}#{local}"):
+                raise ValueError(f"{label}: {uri!r} does not end in '/{prefix}#{local}'")
+        lp, ll = self._split(self.lookalike_curie)
+        if not self.lookalike_uri.endswith(f"x{lp}#{ll}") or self.lookalike_uri.endswith(
+            f"/{lp}#{ll}"
+        ):
+            raise ValueError("lookalike_uri must end in 'x<prefix>#<Local>' and not '/<prefix>#<Local>'")
+        if "://" not in self.iri_name:
+            raise ValueError("iri_name must contain '://'")
+        tail = self.iri_tail_class_uri.rsplit("/", 1)[-1]
+        if "#" not in tail or not self.iri_name.endswith(f"/{tail}") or (
+            self.iri_name == self.iri_tail_class_uri
+        ):
+            raise ValueError("iri_name must end in iri_tail_class_uri's '/<prefix>#<Local>' and "
+                             "differ from it")
+        if "://" in self.absent_name or self.absent_name == self.class_uri:
+            raise ValueError("absent_name must name nothing")
+        if self.ambiguous_uris[0] == self.ambiguous_uris[1]:
+            raise ValueError("ambiguous_uris must be two different classes")
+        # the discriminations: each pair must present differently or a defect passes unseen
+        for label, a, b in (
+            ("shadowed class vs instance", self.shadowed_class_uri, self.shadowed_instance_uri),
+            ("lookalike vs real namespace", self.lookalike_uri, self.unique_curie_uri),
+            ("iri_name vs the class it looks like", self.iri_name, self.iri_tail_class_uri),
+        ):
+            assert_fixture_discriminates(label, a, b)
+        return self
+
+
+_VALIDATION_CASES: tuple[tuple[str, Any], ...] = (
+    ("an empty names", []),
+    ("a bare str as names", "abc"),
+    ("bytes as names", b"abc"),
+    ("a non-str entry", ["ok:Name", 7]),
+    ("a blank entry", ["ok:Name", "   "]),
+    ("an empty-string entry", [""]),
+)
+
+
+def check_mesh_graph_classes_named_contract(*, graph: Any, fixture: ClassesNamedFixture) -> None:
+    """Proves ``graph.classes_named`` keeps the matching rule, answers a service and refuses a
+    delegate. Every failure names ``graph.classes_named``."""
+    op = "graph.classes_named"
+    f = fixture
+    person = Initiator(subject="conformance-person", kind="person")
+    service = Initiator(subject="conformance-service", kind="service")
+    delegate = Initiator(
+        subject="conformance-delegate", kind="delegate", on_behalf_of="conformance-person"
+    )
+
+    def ask(names: Sequence[str], who: Initiator = service) -> dict[str, list[str]]:
+        try:
+            out = graph.classes_named(who, names)
+        except ServiceIdentityRefused:
+            _fail(op, "identity: refused a SERVICE. classes_named is a schema read admitted for "
+                      "a service (2026-12-22)")
+        if not isinstance(out, MeshResult):
+            _fail(op, f"returned {type(out).__name__}, not MeshResult")
+        if out.outcome != "answered":
+            _fail(op, f"outcome: asked {list(names)!r} of the fixture store and got "
+                      f"{out.outcome!r} ({out.detail!r}); absence is an answer, so a store that "
+                      f"was asked answers with a row per name")
+        by_name: dict[str, list[str]] = {}
+        order: list[str] = []
+        for r in out.rows:
+            if not isinstance(r, Mapping) or set(r) != {"name", "uris"}:
+                _fail(op, f"rows: each row must be exactly {{'name', 'uris'}}, got {r!r}")
+            if not isinstance(r["uris"], list) or any(not isinstance(u, str) for u in r["uris"]):
+                _fail(op, f"rows: 'uris' must be a list of str, got {r['uris']!r}")
+            order.append(r["name"])
+            by_name[r["name"]] = r["uris"]
+        distinct = list(dict.fromkeys(names))
+        if len(order) != len(set(order)):
+            _fail(op, f"duplicate row: names {list(names)!r} gave rows {order!r}, one row per "
+                      f"DISTINCT name")
+        if set(order) != set(distinct):
+            _fail(op, f"missing row: names {distinct!r} gave rows for {order!r}; every name "
+                      f"gets its row, an unmatched one with 'uris': []")
+        if order != distinct:
+            _fail(op, f"row order: rows came as {order!r}, not in the order the names first "
+                      f"appear ({distinct!r})")
+        return by_name
+
+    def expect(name: str, uris: Sequence[str], what: str) -> None:
+        got = ask([name])[name]
+        if got != list(uris):
+            _fail(op, f"{what}: {name!r} returned {got!r}, expected {list(uris)!r}")
+
+    # a. an exact class uri
+    expect(f.class_uri, [f.class_uri], "exact: an exact class uri returns that uri alone")
+    # b. a CURIE matching one class
+    expect(f.unique_curie, [f.unique_curie_uri], "curie: a CURIE matching one class")
+    # g. an IRI is never suffix-matched
+    expect(f.iri_name, [], "iri suffix: a name with '://' matched by suffix; it matches by "
+                           "equality only")
+    # c. a CURIE matching two classes, sorted
+    expect(f.ambiguous_curie, sorted(f.ambiguous_uris),
+           "ambiguous: a CURIE matching two classes returns both, sorted")
+    # d. saf's control: only a class is ever a candidate
+    expect(f.shadowed_curie, [f.shadowed_class_uri],
+           "instance shadow: the CURIE ends a class and an instance, and must return the class "
+           "alone")
+    expect(f.instance_only_curie, [],
+           "instance only: a CURIE that only an instance ends in must return no class")
+    expect(f.shadowed_instance_uri, [],
+           "instance exact: an instance's own uri must return no class")
+    expect(f.instance_only_uri, [],
+           "instance exact: an instance's own uri must return no class")
+    # e. an unlabelled class
+    expect(f.unlabelled_class_uri, [f.unlabelled_class_uri],
+           "unlabelled: a class with no label is still found")
+    # f. a lookalike namespace
+    expect(f.lookalike_curie, [],
+           "unanchored suffix: the CURIE matched a namespace that merely ends in the prefix's "
+           "letters")
+    # h. duplicates and order
+    ask([f.class_uri, f.absent_name, f.class_uri, f.unique_curie, f.absent_name])
+    expect(f.absent_name, [], "absent: a name that names nothing gets a row with 'uris': []")
+    # i. validation, after the identity check, before any read
+    for what, bad in _VALIDATION_CASES:
+        try:
+            graph.classes_named(service, bad)
+        except ValueError:
+            pass
+        else:
+            _fail(op, f"validation: {what} must raise ValueError, and it did not")
+    # j. identities
+    ask([f.class_uri], person)
+    try:
+        graph.classes_named(delegate, [f.class_uri])
+    except DelegateIdentityRefused:
+        pass
+    except ServiceIdentityRefused:
+        _fail(op, "identity: refused a delegate with ServiceIdentityRefused, which names the "
+                  "wrong condition")
+    else:
+        _fail(op, "identity: admitted a DELEGATE. A schema read admits a person or a service "
+                  "and refuses a delegate")
 
 
 # ── the write-half offline arm, ruled 2026-09-27 ────────────────────────────────────────────

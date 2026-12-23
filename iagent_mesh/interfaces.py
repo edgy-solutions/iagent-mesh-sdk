@@ -345,9 +345,11 @@ class Initiator(BaseModel):
 #: The MeshGraph reads that admit a service identity: schema reads only, ruled 2026-12-18.
 #: Each answers from OntologyClass nodes and the verb edges between them, never from instance
 #: data, so the answer does not depend on who asks. Every other MeshGraph read is person-only.
+#: ``classes_named`` was admitted on the architect's order of 2026-12-22, as a schema read: it
+#: matches class nodes only and never returns instance data. That makes eight.
 MESH_GRAPH_SERVICE_READS: tuple[str, ...] = (
     "registry", "providers_for", "classes_with_a_verb", "ancestors",
-    "ancestors_batch", "not_offered", "labels_for",
+    "ancestors_batch", "not_offered", "labels_for", "classes_named",
 )
 
 
@@ -364,7 +366,7 @@ class MeshGraph(Protocol):
     does not exist, which is ``run_any_graph`` reasoning applied to shape rather than to
     arbitrariness.
 
-    **WHO MAY CALL, ruled 2026-12-18.** The seven schema reads named in
+    **WHO MAY CALL, ruled 2026-12-18.** The eight schema reads named in
     :data:`MESH_GRAPH_SERVICE_READS` call :meth:`Initiator.require_person_or_service`: a person
     or a service may make them, a delegate is refused. Their answer does not depend on who
     asks. Every other read here calls :meth:`Initiator.require_person`.
@@ -525,6 +527,48 @@ class MeshGraph(Protocol):
 
         Admits a service identity and refuses a delegate
         (:meth:`Initiator.require_person_or_service`).
+        """
+
+    def classes_named(self, initiator: Initiator, names: Sequence[str]) -> MeshResult:
+        """Does a class exist by this name? Rows are ``{"name": str, "uris": list[str]}``, one per
+        DISTINCT name, in the order the names first appear.
+
+        **The matching rule** (the mesh registrar's own):
+
+        - A name containing ``"://"`` matches a class whose uri equals it, and nothing else.
+        - Otherwise, if the name contains ``":"``, it is split at the FIRST colon into ``prefix``
+          and ``local``. If both are non-blank it matches a class whose uri equals the name, OR
+          whose uri ends with ``"/" + prefix + "#" + local``. The suffix is anchored on ``/``, so
+          ``cost:X`` never matches a namespace that merely ends in the letters ``cost``
+          (``.../xcost#X``).
+        - Otherwise (no colon, or a blank side) it matches by equality only.
+        - **Classes only, restricted BEFORE matching.** Only ``OntologyClass`` nodes are
+          candidates. An instance whose uri equals the name or ends in the same suffix never
+          matches and is never returned.
+        - **An unlabelled class matches.** The read is about existence, so a class with no
+          ``rdfs:label`` is found, unlike :meth:`labels_for`.
+
+        ``uris`` holds the matching class uris, sorted, without duplicates. ``[]`` means no class
+        matches; two or more means the name is ambiguous, and the read returns them all for the
+        caller to decide. ``name`` echoes only the caller's own input, so a name that names an
+        instance gets ``[]``, exactly as a name that names nothing does.
+
+        **NEVER CUTS:** every name gets its row and every match is in it.
+
+        An empty ``names``, a bare ``str`` or bytes as ``names``, a non-str entry or a blank entry
+        is a ``ValueError`` raised before any read, after the identity check.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the store was asked | one row per distinct name, ``{"name", "uris"}``, ``uris`` possibly empty | none |
+        | ``failed`` | the store was asked and the query raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+
+        There is no ``empty``: absence is an answer, ``uris: []``.
+
+        Admits a service identity and refuses a delegate
+        (:meth:`Initiator.require_person_or_service`), admitted on the architect's order of
+        2026-12-22 as a schema read: class nodes only, never instance data.
         """
 
     def is_safety_critical(self, initiator: Initiator, *, mpn: str, domain: str) -> MeshResult:

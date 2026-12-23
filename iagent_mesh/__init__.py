@@ -74,6 +74,7 @@ from .catalogue import (
     MeshCatalogueRemoteClient,
 )
 from .conformance import (
+    ClassesNamedFixture,
     ConformanceFailure,
     ExploreFixture,
     RouteReadsFixture,
@@ -81,6 +82,7 @@ from .conformance import (
     check_artifact_revision_chain_contract,
     check_embedding_contract,
     check_graph_explore_contract,
+    check_mesh_graph_classes_named_contract,
     check_graph_route_reads_contract,
     check_graph_writer_contract,
     check_graph_writer_delete_node_contract,
@@ -541,6 +543,7 @@ __all__ = [
     "over_limit",
     "unhonoured_scoping",
     # the interface surface (interfaces / results / conformance)
+    "ClassesNamedFixture",
     "ConformanceFailure",
     "ExploreFixture",
     "RouteReadsFixture",
@@ -548,6 +551,7 @@ __all__ = [
     "check_artifact_revision_chain_contract",
     "check_embedding_contract",
     "check_graph_explore_contract",
+    "check_mesh_graph_classes_named_contract",
     "check_graph_route_reads_contract",
     "check_graph_writer_contract",
     "check_graph_writer_delete_node_contract",
