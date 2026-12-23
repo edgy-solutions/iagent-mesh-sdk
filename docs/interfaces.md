@@ -1917,9 +1917,11 @@ never permission: each page is gated when it is read, and a cursor never contain
 initiator may not read. `RoutePage(items, cap, cut_short_by, next_cursor)` carries a cursor if and
 only if it was cut short.
 
-`find(initiator, *, label, equals={}, order_by=None, descending=False, cursor=None)`: identities
-whose properties equal every pair in `equals` (declared properties only; anything else is a
-`ValueError`), ordered by `order_by` (declared only; ties by uri; entities lacking the property
+`find(initiator, *, label, equals={}, absent=(), order_by=None, descending=False, cursor=None)`:
+identities whose properties equal every pair in `equals` and have no value for each property
+named in `absent` (declared properties only; anything else is a `ValueError`, as is a name in both
+`equals` and `absent`, a blank name, or a bare `str` for `absent`; `absent` is `IS NULL`, so a null
+property and a missing one are the same; an empty `absent` is no filter), ordered by `order_by` (declared only; ties by uri; entities lacking the property
 last), the gate before the ordering and the cap:
 
 | outcome | when | rows | detail |
