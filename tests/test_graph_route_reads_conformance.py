@@ -63,7 +63,7 @@ from iagent_mesh.results import MeshResult
 ALICE = Initiator(subject="alice", kind="person")  # the reader: may not read what is hidden
 BOB = Initiator(subject="bob", kind="person")  # reads everything
 
-FIND, CLOSURE, NB = ROUTE_READ_OPERATIONS
+FIND, CLOSURE, NB = ROUTE_READ_OPERATIONS[:3]  # `neighbours` has its own file
 CAP = 2
 ITEM, NODE, PARTY = "Item", "Node", "Party"
 
@@ -297,6 +297,10 @@ class _R:
             for u in starts]
         return MeshResult.answered(rows) if rows else MeshResult.empty()
 
+    def neighbours(self, initiator, **kw):
+        """Present only so `isinstance` holds; the `neighbours` arm has its own file and store."""
+        raise NotImplementedError
+
 
 def _run(reads, fixture: Optional[RouteReadsFixture] = None) -> None:
     check_graph_route_reads_contract(reads=reads, fixture=fixture or _fixture(),
@@ -326,6 +330,7 @@ def test_an_implementation_missing_a_declaration_is_not_a_MeshGraphRouteReads():
         def find(self): ...
         def closure(self): ...
         def has_neighbours(self): ...
+        def neighbours(self): ...
 
     assert not isinstance(Lacking(), MeshGraphRouteReads)
     Lacking.CLOSURE_DEPTHS = {}
@@ -357,13 +362,13 @@ def test_the_explore_interface_is_unchanged_and_the_sibling_is_not_its_subclass(
 def test_the_operation_names_are_the_ones_require_person_is_given():
     """C3. Each refusal names the operation that refused."""
     assert ROUTE_READ_OPERATIONS == ("graph.route.find", "graph.route.closure",
-                                     "graph.route.has_neighbours")
+                                     "graph.route.has_neighbours", "graph.route.neighbours")
     service = Initiator(subject="svc", kind="service")
     r = _R()
     calls = (lambda: r.find(service, label=ITEM),
              lambda: r.closure(service, from_identity=S, relationship="DEPENDS_ON"),
              lambda: r.has_neighbours(service, from_identities=[P1]))
-    for op, call in zip(ROUTE_READ_OPERATIONS, calls):
+    for op, call in zip(ROUTE_READ_OPERATIONS[:3], calls):
         with pytest.raises(ServiceIdentityRefused, match=re.escape(op)):
             call()
 
@@ -1004,7 +1009,7 @@ def _c3(op: str, how: str):
     return C3Defect
 
 
-@pytest.mark.parametrize("op", ROUTE_READ_OPERATIONS)
+@pytest.mark.parametrize("op", ROUTE_READ_OPERATIONS[:3])
 @pytest.mark.parametrize("how,why", [
     ("serves", r"C3: a (service|delegate) identity was served"),
     ("wrong exception", r"C3: a (service|delegate) identity must be refused with"),
@@ -1017,7 +1022,7 @@ def test_C3_a_non_person_that_is_served_or_wrongly_refused_is_caught(op, how, wh
         _run(_c3(op, how)())
 
 
-@pytest.mark.parametrize("op", ROUTE_READ_OPERATIONS)
+@pytest.mark.parametrize("op", ROUTE_READ_OPERATIONS[:3])
 @pytest.mark.parametrize("kind", ["service", "delegate"])
 def test_C3_each_kind_is_checked_separately(op, kind):
     """C3. A store that serves only a delegate (or only a service) is caught, so the loop does not

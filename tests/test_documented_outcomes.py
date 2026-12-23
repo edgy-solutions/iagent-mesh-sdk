@@ -28,6 +28,7 @@ from iagent_mesh.interfaces import (
     MeshGraph,
     MeshVectors,
     NeighbourCheck,
+    CountedPage,
     RoutePage,
     VectorField,
 )
@@ -71,6 +72,8 @@ def _build(row: dict) -> MeshResult:
     elif row["rows"].startswith("exactly one ``RoutePage`` of ``ClosureStep``"):
         rows = (RoutePage(items=(ClosureStep(uri="u", label="L", hops=1, via="s"),),
                           cap=1, cut_short_by=0),)
+    elif row["rows"].startswith("exactly one ``CountedPage``"):
+        rows = (CountedPage(items=(), cap=1, offset=0, total=0),)
     elif row["rows"].startswith("one ``NeighbourCheck`` per start"):
         rows = (NeighbourCheck(uri="u", has_neighbour=False),)
     elif row["rows"].startswith("exactly one ``ExplorePage``"):
@@ -144,7 +147,7 @@ def test_the_reads_were_found():
         "MeshGraphExplore.discover", "MeshGraphExplore.traverse",
         "MeshGraphExplore.fetch_content", "MeshGraphExplore.count_accessible",
         "MeshGraphRouteReads.find", "MeshGraphRouteReads.closure",
-        "MeshGraphRouteReads.has_neighbours",
+        "MeshGraphRouteReads.has_neighbours", "MeshGraphRouteReads.neighbours",
     }
 
 
@@ -165,7 +168,7 @@ def test_the_doc_and_the_docstrings_promise_the_same_outcomes():
         return [(r["outcome"].strip("`"), r["when"], r["rows"] == "none", r["detail"]) for r in rows]
 
     doc = [shape(t) for t in _tables(_DOC.read_text(encoding="utf-8"))]
-    assert len(doc) == 15
+    assert len(doc) == 16
     for name, rows in TABLED.items():
         assert shape(rows) in doc, f"{name}: docs/interfaces.md does not carry this table"
 
