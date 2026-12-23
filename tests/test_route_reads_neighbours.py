@@ -416,6 +416,13 @@ class IdentitiesWhenFieldsAsked(_N):
         return super()._item(u, ())
 
 
+class ReturnsFieldsWhenNoneWereAsked(_N):
+    """Answers every read with EntityFields, an empty map when no fields were asked."""
+    def _item(self, u, fields):
+        return EntityFields(uri=u, label=ENTITIES[u][0],
+                            fields={k: ENTITIES[u][1].get(k) for k in fields})
+
+
 class DropsTheKeyForALackingProperty(_N):
     def _item(self, u, fields):
         if not fields:
@@ -520,6 +527,7 @@ DEFECTS = [
     (WrongTieOrder, r"order: by 'rank' descending"),
     (AcceptsANegativeOffset, r"validation: a negative offset was accepted"),
     (IdentitiesWhenFieldsAsked, r"F2: with fields every item must be an EntityFields"),
+    (ReturnsFieldsWhenNoneWereAsked, r"F1: without fields every item must be an EntityIdentity"),
     (DropsTheKeyForALackingProperty, r"F3: the fields of urn:n:b must be exactly"),
     (ReturnsAnUndeclaredProperty, r"F3: the fields of urn:n:a must be exactly"),
     (ReordersWhenFieldsAreGiven, r"F2: with fields the pages, their order and total"),
