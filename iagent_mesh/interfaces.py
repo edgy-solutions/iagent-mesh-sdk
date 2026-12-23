@@ -112,6 +112,7 @@ __all__ = [
     "ClosureStep",
     "NeighbourCheck",
     "RoutePage",
+    "CountedPage",
     "ROUTE_READ_OPERATIONS",
     "MeshGraphRouteReads",
 ]
@@ -2475,17 +2476,48 @@ class RoutePage(BaseModel):
         return self
 
 
+class CountedPage(BaseModel):
+    """The rows of one answered :meth:`~MeshGraphRouteReads.neighbours` read: one page by offset.
+
+    ``cap`` is the implementation's declared ``RESULT_CAP``. ``offset`` is where the page starts
+    in the ordered, gated neighbours and ``total`` is how many there are in all. ``total`` counts
+    only entities that passed the gate (as ``cut_short_by`` does in :class:`ExplorePage`), never
+    one gated out. ``items`` may be empty: the start passed the gate and has no neighbour that
+    did, or ``offset`` is at or past ``total``. A page is never short except at the end, never
+    over the cap, and empty exactly when ``offset >= total``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: tuple[EntityIdentity, ...]
+    cap: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    total: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _the_page_is_what_total_and_offset_say(self) -> "CountedPage":
+        want = max(0, min(self.cap, self.total - self.offset))
+        if len(self.items) != want:
+            raise ValueError(
+                f"{len(self.items)} items on a page with cap={self.cap}, offset={self.offset} "
+                f"and total={self.total}. Such a page holds exactly {want}: never short except "
+                f"at the end, never over the cap, and empty only when offset >= total"
+            )
+        return self
+
+
 #: The operation names each :class:`MeshGraphRouteReads` method passes to
 #: :meth:`Initiator.require_person`, and writes as ``RedactionRecord.operation``.
 ROUTE_READ_OPERATIONS: tuple[str, ...] = (
     "graph.route.find", "graph.route.closure", "graph.route.has_neighbours",
+    "graph.route.neighbours",
 )
 
 
 @runtime_checkable
 class MeshGraphRouteReads(Protocol):
     """Graph reads for route CODE: key lookup, equality, ordering, a bounded closure, a batched
-    neighbour check, and a continuation cursor. **DRAFT; NOT BUILT ANYWHERE.** Ruled 2026-12-18
+    neighbour check, one hop in either direction paged by offset, and a continuation cursor. **DRAFT; NOT BUILT ANYWHERE.** Ruled 2026-12-18
     (gaps G1-G6 of #29); see ``docs/interfaces.md`` section 11.
 
     **Code-only.** Route code calls these. They are never in a model's tool catalogue: the
@@ -2629,6 +2661,64 @@ class MeshGraphRouteReads(Protocol):
         |---|---|---|---|
         | ``answered`` | at least one start passes the gate | one ``NeighbourCheck`` per start that passed, in input order | none |
         | ``empty`` | no start passes the gate, whether absent or gated out | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def neighbours(
+        self,
+        initiator: Initiator,
+        *,
+        of_identity: str,
+        relationship: str,
+        direction: Literal["out", "in"],
+        label: str,
+        order_by: Optional[str] = None,
+        descending: bool = False,
+        offset: int = 0,
+    ) -> MeshResult:
+        """The entities with ``label`` one ``relationship`` hop from ``of_identity``, in the
+        direction asked, that the initiator may read: one page, by offset, with a total.
+
+        ``initiator.require_person("graph.route.neighbours")`` runs first. ``direction="out"``
+        returns the entities that ``of_identity`` has a ``relationship`` edge TO. ``direction="in"``
+        returns the entities that have a ``relationship`` edge to ``of_identity``. Each neighbour
+        appears once, however many such edges it has. ``direction`` has no default: the caller
+        says. :meth:`MeshGraphExplore.traverse` is unchanged and stays outward only.
+
+        **The gate (C1) at both ends.** ``of_identity`` must pass the gate; if it does not, the
+        answer is ``empty``, exactly as for an identity that does not exist. Each neighbour is
+        gated before ordering, before the offset and before the cap.
+
+        **Order**, as :meth:`find`: by ``order_by`` if given (descending if asked), ties by uri
+        ascending, an entity without the property after every entity with it in either direction;
+        otherwise by uri ascending. The page is the ordered, gated neighbours from ``offset``, at
+        most ``RESULT_CAP`` of them.
+
+        **The start passing the gate is what answers.** The answer is ``answered`` with exactly
+        one ``CountedPage`` as its only row, even when it holds no items (no neighbour passed, or
+        ``offset >= total``). So "the start exists for you and has none" is told apart from
+        "absent or gated out" (``empty``) in one call, and absent and gated out still read the
+        same. The caller needs no second read.
+
+        **C2.** A gated-out neighbour is a ``RedactionRecord`` (``operation``
+        ``graph.route.neighbours``), never counted in ``total`` and never in ``detail``. A
+        gated-out start is a ``RedactionRecord`` too, as :meth:`closure` records its start.
+
+        **Offset, not cursor.** An offset is a position the caller builds. It carries no
+        permission, and each page is gated when it is read. Two pages read at different times may
+        overlap or skip if the graph changed between them. There is no cursor argument.
+
+        After ``require_person`` and before any read, ``ValueError``: a blank ``of_identity``,
+        ``relationship`` or ``label``; a ``direction`` that is not ``"out"`` or ``"in"``; an
+        ``order_by`` not in ``ORDER_PROPERTIES.get(label, ())`` (the message names the property
+        and the label); an ``offset`` that is not an int, is a bool, or is negative.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the start passes the gate | exactly one ``CountedPage`` of ``EntityIdentity``, items possibly empty | none |
+        | ``empty`` | the start is absent or gated out | none | none |
         | ``failed`` | the store was asked and raised | none | required |
         | ``unreachable`` | the store could not be asked | none | required |
         """
