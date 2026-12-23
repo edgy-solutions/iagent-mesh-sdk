@@ -564,3 +564,16 @@ def test_a_chain_naming_an_unresolvable_name_is_not_counted_and_does_not_crash(t
         "def h():\n    return 1 + 2\n"
     )
     assert _reads(tmp_path, src) == []
+
+
+def test_the_last_module_assignment_of_a_constant_decides(tmp_path):
+    first_full = (
+        'Q = "MATCH (n) RETURN n"\nQ = "RETURN 1"\n'
+        'def f():\n    return Q + " LIMIT 1"\n'
+    )
+    assert _reads(tmp_path, first_full) == [("Q", 1)]  # f uses the fragment Q: not a read
+    last_full = (
+        'Q = "RETURN 1"\nQ = "MATCH (n) RETURN n"\n'
+        'def f():\n    return Q + " LIMIT 1"\n'
+    )
+    assert _reads(tmp_path / "second", last_full) == [("Q", 1), ("f", 1)]
