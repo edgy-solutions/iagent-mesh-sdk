@@ -67,10 +67,14 @@ def declare_select_exception(helper_path, helper_function, sites, *, exempt_send
     sites = tuple(sites)
     exempt = tuple(tuple(e) for e in exempt_senders)
     problems: list[str] = []
+    for s in sites:
+        if not isinstance(s, SelectSite):
+            problems.append(f"site {s!r}: not a SelectSite")
+    sites_ok = tuple(s for s in sites if isinstance(s, SelectSite))
     if not str(helper_path).strip() or not str(helper_function).strip():
         problems.append("helper path and function must be non-blank")
     seen: set[tuple[str, str]] = set()
-    for s in sites:
+    for s in sites_ok:
         if not s.path.strip() or not s.function.strip():
             problems.append(f"site {(s.path, s.function)!r}: path and function must be non-blank")
         if s.kind not in SELECT_SITE_KINDS:
@@ -169,12 +173,24 @@ def _scan_files(root: Path, paths):
             yield target
 
 
+def _normalise_paths(root: Path, paths) -> list[str]:
+    """Return `paths` as posix paths relative to `root`; raise ValueError naming a bad entry."""
+    out = []
+    base = root.resolve()
+    for entry in paths:
+        try:
+            out.append((root / entry).resolve().relative_to(base).as_posix())
+        except ValueError:
+            raise ValueError(f"paths entry {str(entry)!r} is outside the scanned root {str(root)!r}") from None
+    return [("" if p == "." else p) for p in out]
+
+
 def _in_scope(site_path: str, paths) -> bool:
     if paths is None:
         return True
     for p in paths:
-        p = Path(p).as_posix().rstrip("/")
-        if site_path == p or site_path.startswith(p + "/"):
+        p = p.rstrip("/")
+        if p == "" or site_path == p or site_path.startswith(p + "/"):
             return True
     return False
 
@@ -194,9 +210,14 @@ def find_select_exception_findings(root, exception, *, paths=None) -> list[Selec
     condition 2. `paths` limits the scan to files or directories under `root`. Condition 3 is
     never judged here. "To the query endpoint only" is checked only as far as "every SELECT goes
     through the helper": the URL the helper posts to is not read.
+
+    What the heuristic does not see: a query form built by `data=dict(query=q)` or in a variable
+    passed by name, a query placed in the URL string, a JSON body (deliberately not counted),
+    and SPARQLWrapper or any client that hides the send. A `paths` entry outside `root` raises
+    ValueError; only `.py` files are scanned.
     """
     root = Path(root)
-    paths = None if paths is None else [Path(p).as_posix() for p in paths]
+    paths = None if paths is None else _normalise_paths(root, paths)
     findings: list[SelectExceptionFinding] = []
     helper_last = exception.helper_function.split(".")[-1]
     declared = {(s.path, s.function) for s in exception.sites}

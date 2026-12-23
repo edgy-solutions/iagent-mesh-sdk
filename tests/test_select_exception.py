@@ -71,6 +71,13 @@ def test_stale_site_file_gone(tmp_path):
     assert _kinds(find_select_exception_findings(tmp_path, ex)) == ["stale_site"]
 
 
+@pytest.mark.parametrize("kw", ["data", "params", "content"])
+def test_form_keywords_are_findings(tmp_path, kw):
+    _write(tmp_path, "svc/main.py", HELPER + f"\ndef s():\n    return client.post(URL, {kw}={{'query': 'x'}})\n")
+    f = find_select_exception_findings(tmp_path, _decl())
+    assert [(x.kind, x.function) for x in f] == [("query_sent_outside_helper", "s")]
+
+
 def test_query_sent_outside_helper(tmp_path):
     _write(tmp_path, "svc/main.py", HELPER + '''
 def sneaky():
@@ -114,6 +121,91 @@ def build():
     return make_payload({"query": "x"})
 ''')
     assert find_select_exception_findings(tmp_path, _decl()) == []
+
+
+def test_scope_excludes_sibling_prefix_and_other_package(tmp_path):
+    _write(tmp_path, "pkg/main.py", HELPER)
+    _write(tmp_path, "pkg2/a.py", "def f():\n    return 1\n")
+    ex = declare_select_exception("pkg/main.py", "execute_sparql", [SelectSite("pkg2/a.py", "f", "schema")])
+    assert find_select_exception_findings(tmp_path, ex, paths=["pkg"]) == []
+    assert _kinds(find_select_exception_findings(tmp_path, ex)) == ["stale_site"]
+
+
+def test_method_helper(tmp_path):
+    _write(tmp_path, "svc/o.py", """
+class Onto:
+    def _sparql(self, q):
+        return self._sparql(q) if q is None else client.post(URL, data={"query": q})
+
+    def declared(self):
+        return self._sparql("x")
+
+    def undeclared(self):
+        return self._sparql("y")
+""")
+    ex = declare_select_exception("svc/o.py", "Onto._sparql", [SelectSite("svc/o.py", "Onto.declared", "schema")])
+    f = find_select_exception_findings(tmp_path, ex)
+    assert [(x.kind, x.function) for x in f] == [("undeclared_call", "Onto.undeclared")]
+
+
+def test_send_in_function_nested_in_helper_is_inside(tmp_path):
+    _write(tmp_path, "svc/main.py", """
+def execute_sparql(q):
+    def _send():
+        return client.post(URL, data={"query": q})
+    return _send()
+""")
+    assert find_select_exception_findings(tmp_path, _decl()) == []
+
+
+def test_module_level_call(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER + "\nRESULT = execute_sparql('x')\n")
+    f = find_select_exception_findings(tmp_path, _decl())
+    assert [(x.kind, x.function) for x in f] == [("undeclared_call", "<module>")]
+    assert find_select_exception_findings(tmp_path, _decl("<module>")) == []
+
+
+def test_overlapping_paths_report_once(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER)
+    _write(tmp_path, "pkg/sub/x.py", "def rogue():\n    return execute_sparql('x')\n")
+    f = find_select_exception_findings(tmp_path, _decl(), paths=["pkg", "pkg/sub", "pkg/sub/x.py"])
+    assert len(f) == 1 and f[0].kind == "undeclared_call"
+
+
+def test_findings_are_ordered_by_path_then_line(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER)
+    _write(tmp_path, "svc/b.py", "def r2():\n    return execute_sparql('x')\n\ndef r3():\n    return execute_sparql('x')\n")
+    _write(tmp_path, "svc/a.py", "def r1():\n    return execute_sparql('x')\n")
+    f = find_select_exception_findings(tmp_path, _decl())
+    assert [(x.path, x.line) for x in f] == [("svc/a.py", 2), ("svc/b.py", 2), ("svc/b.py", 5)]
+    # stale findings are produced last; they must still sort by path
+    ex = declare_select_exception("svc/main.py", "execute_sparql", [SelectSite("svc/a.py", "gone", "schema")])
+    f = find_select_exception_findings(tmp_path, ex)
+    assert [(x.path, x.kind) for x in f] == [
+        ("svc/a.py", "stale_site"), ("svc/a.py", "undeclared_call"),
+        ("svc/b.py", "undeclared_call"), ("svc/b.py", "undeclared_call")]
+
+
+def test_non_py_file_in_paths_is_not_scanned(tmp_path):
+    _write(tmp_path, "svc/main.py", HELPER)
+    _write(tmp_path, "svc/notes.txt", "def rogue():\n    return execute_sparql('x')\n")
+    assert find_select_exception_findings(tmp_path, _decl(), paths=["svc/notes.txt"]) == []
+
+
+def test_paths_entry_outside_root_raises_naming_it(tmp_path):
+    root = tmp_path / "root"
+    _write(root, "svc/main.py", HELPER)
+    outside = str(tmp_path / "elsewhere")
+    with pytest.raises(ValueError, match="elsewhere"):
+        find_select_exception_findings(root, _decl(), paths=[outside])
+    with pytest.raises(ValueError, match="outside the scanned root"):
+        find_select_exception_findings(root, _decl(), paths=["../elsewhere"])
+
+
+def test_non_site_joins_collected_value_error():
+    with pytest.raises(ValueError) as e:
+        declare_select_exception("h.py", "helper", [("a.py", "f", "schema"), SelectSite("b.py", "g", "weird")])
+    assert "not a SelectSite" in str(e.value) and "unknown kind" in str(e.value)
 
 
 def test_exempt_sender(tmp_path):
@@ -177,6 +269,8 @@ def test_declare_rules():
     assert "more than once" in bad([S("a.py", "f", "schema"), S("a.py", "f", "ungated_instance")])
     assert "non-blank" in bad([S("", "f", "schema")])
     assert "non-blank" in bad([S("a.py", " ", "schema")])
+    assert "helper path and function" in str(pytest.raises(ValueError, declare_select_exception, "", "helper", []).value)
+    assert "helper path and function" in str(pytest.raises(ValueError, declare_select_exception, "h.py", " ", []).value)
     assert "helper itself" in bad([S("h.py", "helper", "schema")])
     assert "reason" in bad([], exempt_senders=[("a.py", "f", " ")])
     msg = bad([S("a.py", "f", "weird"), S("a.py", "g", "gated_instance")])
