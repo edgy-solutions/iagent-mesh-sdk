@@ -536,3 +536,31 @@ def test_a_windows_style_declaration_behaves_like_the_posix_one(tmp_path):
         )
     with pytest.raises(ValueError, match="inside adapter"):
         declare_cypher_read_ratchet(("pkg\\adapter\\",), [CypherReadSite("pkg/adapter/b.py", "f")])
+
+
+# ── A chain of constant names alone, and the last assignment of a constant ───────────────────
+
+
+def test_a_chain_of_names_only_that_resolves_to_a_read_is_counted(tmp_path):
+    src = (
+        '_M = "MATCH (n:Item) WHERE n.k = $k "\n'
+        '_R = "RETURN n"\n'
+        "Q = _M + _R\n"
+        "def f(s):\n    return s.run(_M + _R.rstrip())\n"
+    )
+    assert _reads(tmp_path, src) == [("Q", 1), ("f", 1)]
+
+
+def test_a_chain_of_names_that_resolves_to_a_non_read_is_not_counted(tmp_path):
+    src = '_M = "MATCH (n) "\n_W = "WITH n"\nQ = _M + _W\n'
+    assert _reads(tmp_path, src) == []
+
+
+def test_a_chain_naming_an_unresolvable_name_is_not_counted_and_does_not_crash(tmp_path):
+    src = (
+        '_M = "MATCH (n) "\n'
+        "def f(self):\n    return _M + other_module.RET\n"
+        "def g():\n    return _M + _MISSING\n"
+        "def h():\n    return 1 + 2\n"
+    )
+    assert _reads(tmp_path, src) == []
