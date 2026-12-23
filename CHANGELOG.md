@@ -10,6 +10,7 @@ version field — it stays at the value it forked from until a release ceremony 
 
 ### Added
 - `iagent_mesh.select_exception` lets a repo declare its SPARQL SELECT exception as data with `declare_select_exception` and check conditions 1 and 2 against its source with `find_select_exception_findings` (or `assert_select_exception_holds`). A gated instance site names its gate as an importable `module:function` reference, the identity it checks (`person` or `declared_delegate`) and, optionally, the flag it depends on; `ungated_instance_sites` lists the sites condition 3 does not cover and `assert_gates_resolve` checks that each gate reference names a callable.
+- `iagent_mesh/cypher_read_ratchet.py` lets a package that is converting its raw Cypher reads onto `MeshGraph` declare the sites not yet converted with `declare_cypher_read_ratchet`, write the first list with `survey_cypher_reads`, and fail CI through `find_cypher_read_ratchet_findings` or `assert_cypher_read_ratchet_holds` when a new raw read appears outside the declared adapters or a converted site is still listed, counting each assigned constant as its own site, each site's read strings, and resolving module-level string constants defined in the same file.
 
 ## 0.9.34 — released 2026-12-22
 
