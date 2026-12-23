@@ -2028,8 +2028,9 @@ def check_mesh_catalogue_writer_contract(
     read: ``(description, properties)``, or None when nothing is stored for that URN.
 
     It proves: a first write lands; a second write to the same URN REPLACES the description and
-    the whole property map (a key absent from the second write is gone); a write touches only its
-    own URN; a blank urn, a blank property key and a non-str property value (a bool or an int)
+    the whole property map (a key absent from the second write is gone); a third write with an
+    empty description and no properties reads back as exactly that; a write touches only its own
+    URN; a blank urn, a blank property key and a non-str property value (a bool or an int)
     each raise ``ValueError``; and, when ``call_write_as_service`` is given, a service raises
     ``ServiceIdentityRefused``.
     """
@@ -2061,6 +2062,13 @@ def check_mesh_catalogue_writer_contract(
         _fail(op, f"a second write to the same urn must REPLACE the description and the whole "
                   f"property map, not merge: read_back returned {got!r}, expected "
                   f"{(second[0], dict(second[1]))!r}")
+
+    landed(call_write(urn, "", {}), "third write, empty description and no properties")
+    got = read_back(urn)
+    if got is None or (got[0], dict(got[1])) != ("", {}):
+        _fail(op, f"an empty description means no description and an empty map means no "
+                  f"properties, so a third write of ('', {{}}) must read back ('', {{}}): "
+                  f"read_back returned {got!r}")
 
     leaked = read_back(other_urn)
     if leaked is not None:

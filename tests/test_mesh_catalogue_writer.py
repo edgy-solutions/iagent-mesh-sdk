@@ -74,21 +74,16 @@ def test_empty_description_means_no_description_on_the_reference():
     assert w.store[URN] == ("", {"a": "1"})
 
 
-def test_a_writer_that_keeps_the_old_description_when_the_new_one_is_empty_is_caught():
-    class Defect(RefWriter):
-        def _put(self, urn, description, properties):
-            old = self.store.get(urn, ("", {}))[0]
-            super()._put(urn, description or old, properties)
+class KeepsOldDescription(RefWriter):
+    def _put(self, urn, description, properties):
+        old = self.store.get(urn, ("", {}))[0]
+        super()._put(urn, description or old, properties)
 
-    w = Defect()
-    run_arm(w)  # the arm's own steps use non-empty descriptions, so it cannot see this
-    w.write_tool(PERSON, urn=URN, description="old")
-    w.write_tool(PERSON, urn=URN)
-    assert w.store[URN][0] != "", "defect planted: old description kept"
-    ref = RefWriter()
-    ref.write_tool(PERSON, urn=URN, description="old")
-    ref.write_tool(PERSON, urn=URN)
-    assert ref.store[URN][0] == ""
+
+class MergesOnEmptyMap(RefWriter):
+    def _put(self, urn, description, properties):
+        old = self.store.get(urn, ("", {}))[1]
+        super()._put(urn, description, properties or old)
 
 
 def test_the_arm_refuses_equal_urns():
@@ -180,6 +175,8 @@ class IntOk(RefWriter):
         (IntOk, "an int property value must raise ValueError"),
         (AdmitsService, "admitted a service identity"),
         (StoresNothing, "after the first write read_back returned None"),
+        (KeepsOldDescription, "an empty description means no description"),
+        (MergesOnEmptyMap, "an empty map means no properties"),
     ],
 )
 def test_each_planted_defect_fails_the_arm(defect, message):
