@@ -1278,3 +1278,32 @@ def test_an_adapter_without_absent_goes_red_even_when_the_fixture_omits_the_abse
 def test_a_fixture_whose_absent_entities_do_not_match_is_refused():
     with pytest.raises(ConformanceFailure, match=r"fixture: absent_equals must match exactly"):
         _run(_R(), _fixture(absent_lacks_desc=[G_NEW, CROWD[0]]))
+
+
+def test_a_fixture_leaving_out_absent_outside_uri_alone_is_refused():
+    with pytest.raises(ValueError, match="together or not at all"):
+        _fixture(absent_outside_uri=None)
+
+
+def test_a_fixture_whose_outside_entity_has_the_property_is_refused():
+    # V is readable and outside green, but it has a tag: "equals still filters" could never fire.
+    with pytest.raises(ConformanceFailure, match=r"fixture: absent_outside_uri must lack "
+                                                 r"absent_property and be readable by reader"):
+        _run(_R(), _fixture(absent_outside_uri=V))
+
+
+class _CapThree(_R):
+    """A correct adapter with a larger page: the three green entities fit on one page."""
+    RESULT_CAP = 3
+
+
+def test_a_fixture_whose_absent_equals_fits_on_one_page_is_refused_not_the_adapter():
+    with pytest.raises(ConformanceFailure, match=r"fixture: absent_equals must match more than "
+                                                 r"RESULT_CAP entities"):
+        _run(_CapThree(), _fixture())
+
+
+def test_a_fixture_whose_lacking_entities_are_already_in_uri_order_is_refused():
+    with pytest.raises(ConformanceFailure, match=r"fixture: absent_lacks_desc must not already "
+                                                 r"be in uri order"):
+        _run(_R(), _fixture(absent_lacks_desc=sorted([G_NEW, G_OLD])))

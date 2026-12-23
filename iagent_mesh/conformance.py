@@ -3279,6 +3279,9 @@ def check_graph_route_reads_contract(
         if f.absent_has_uri in lacks or len(lacks) < 2:
             _fail(op_find, "fixture: absent_lacks_desc must hold at least two entities and not "
                            "absent_has_uri")
+        if lacks == sorted(lacks):
+            _fail(op_find, "fixture: absent_lacks_desc must not already be in uri order, so an "
+                           "adapter that ignores ordering shows")
         with_prop = set(uris_of(follow(op_find, lambda c: find(
             f.reader, equals=f.absent_equals, order_by=f.order_property, descending=True,
             cursor=c))))
