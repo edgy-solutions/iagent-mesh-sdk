@@ -314,6 +314,7 @@ def test_a_CountedPage_is_frozen_and_refuses_extra_fields():
      r"fixture 'neighbours: gate' does not discriminate"),
     (dict(hidden_out_uri=OR2), r"fixture: full_reader's direction 'out' from start must return"),
     (dict(hidden_out_uri=HIN), r"fixture: full_reader's direction 'out' from start must return"),
+    (dict(field_value=None), r"fixture 'neighbours: field value' does not discriminate"),
     (dict(crowd_hidden_uri="urn:n:zzz"), r"fixture: full_reader's crowd must hold crowd_expected and "
                                          r"crowd_hidden_uri"),
     (dict(start_with_only_hidden=S), r"fixture: full_reader must see exactly one 'in' neighbour of "
@@ -457,6 +458,32 @@ class ReturnsAnUndeclaredProperty(_N):
                             fields={**{k: ENTITIES[u][1].get(k) for k in fields},
                                     **({"secret": ENTITIES[u][1]["secret"]}
                                        if "secret" in ENTITIES[u][1] else {})})
+
+
+class AllFieldsNone(_N):
+    """Names every asked field and never reads a value."""
+
+    def _item(self, u, fields):
+        if not fields:
+            return super()._item(u, fields)
+        return EntityFields(uri=u, label=ENTITIES[u][0], fields={k: None for k in fields})
+
+
+def _field_message(name, text):
+    def _validate_fields(self, label, fields):
+        try:
+            _N._validate_fields(self, label, fields)
+        except ValueError as e:
+            if "is not a property" not in str(e):
+                raise
+            raise ValueError(text([n for n in fields if n not in self.FIELD_PROPERTIES[label]][0], label))
+    return type(name, (_N,), {"_validate_fields": _validate_fields})
+
+
+FieldMessageNamesOnlyTheField = _field_message(
+    "FieldMessageNamesOnlyTheField", lambda n, l: f"{n!r} is not allowed")
+FieldMessageNamesOnlyTheLabel = _field_message(
+    "FieldMessageNamesOnlyTheLabel", lambda n, l: f"a field is not allowed for {l!r}")
 
 
 class ReordersWhenFieldsAreGiven(_N):
@@ -762,6 +789,9 @@ DEFECTS = [
     (ReturnsFieldsWhenNoneWereAsked, r"F1: without fields every item must be an EntityIdentity"),
     (DropsTheKeyForALackingProperty, r"F3: the fields of urn:n:b must be exactly"),
     (ReturnsAnUndeclaredProperty, r"F3: the fields of urn:n:a must be exactly"),
+    (AllFieldsNone, r"F3: the fields of urn:n:a must be exactly"),
+    (FieldMessageNamesOnlyTheField, r"F4: the message must name the field 'secret' and the label"),
+    (FieldMessageNamesOnlyTheLabel, r"F4: the message must name the field 'secret' and the label"),
     (ReordersWhenFieldsAreGiven, r"F2: with fields the pages, their order and total"),
     (AcceptsAStrAsFields, r"F4: a str was accepted as fields"),
     (AcceptsABlankField, r"F4: a blank field was accepted as fields"),
