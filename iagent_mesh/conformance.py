@@ -481,6 +481,11 @@ def check_mesh_graph_classes_named_contract(*, graph: Any, fixture: ClassesNamed
     expect(f.class_uri, [f.class_uri], "exact: an exact class uri returns that uri alone")
     # b. a CURIE matching one class
     expect(f.unique_curie, [f.unique_curie_uri], "curie: a CURIE matching one class")
+    # h. duplicates, order, and a row for a name that matches nothing. This runs before any
+    # single-name call, so a store that drops an unmatched row shows as a missing row while other
+    # names in the same call still match.
+    ask([f.class_uri, f.absent_name, f.class_uri, f.unique_curie, f.absent_name])
+    expect(f.absent_name, [], "absent: a name that names nothing gets a row with 'uris': []")
     # g. an IRI is never suffix-matched
     expect(f.iri_name, [], "iri suffix: a name with '://' matched by suffix; it matches by "
                            "equality only")
@@ -504,9 +509,6 @@ def check_mesh_graph_classes_named_contract(*, graph: Any, fixture: ClassesNamed
     expect(f.lookalike_curie, [],
            "unanchored suffix: the CURIE matched a namespace that merely ends in the prefix's "
            "letters")
-    # h. duplicates and order
-    ask([f.class_uri, f.absent_name, f.class_uri, f.unique_curie, f.absent_name])
-    expect(f.absent_name, [], "absent: a name that names nothing gets a row with 'uris': []")
     # i. validation, after the identity check, before any read
     for what, bad in _VALIDATION_CASES:
         try:

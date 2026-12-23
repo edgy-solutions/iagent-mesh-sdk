@@ -137,7 +137,7 @@ def _defect(**switches):
         ({"suffix_match_iris": True}, "iri suffix"),
         ({"find_unlabelled": False}, "unlabelled"),
         ({"first_match_only": True}, "ambiguous"),
-        ({"row_for_unmatched": False}, "outcome"),
+        ({"row_for_unmatched": False}, "missing row"),
         ({"dedupe": False}, "duplicate row"),
         ({"reject_bad_names": False}, "validation: an empty names"),
     ],
