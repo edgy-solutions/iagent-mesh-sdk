@@ -105,6 +105,8 @@ _DECLINED = {
                       "rest is the server dependency factory",
     "client": "no __all__ — MeshClient and MeshResponse are exported by name",
     "models": "tool input/output base classes, consumed by subclassing from the module",
+    "cypher_read_ratchet": "a migration ratchet imported by name from the module by invincible-agent's "
+                           "CI, and retired when the raw-read conversion is done; not part of the root surface",
 }
 
 #: Names public in an EXPORTED module and deliberately absent from the root, with the reason.
