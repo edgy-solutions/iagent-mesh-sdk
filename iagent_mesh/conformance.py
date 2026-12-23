@@ -2868,13 +2868,17 @@ class RouteReadsFixture:
       order (all values distinct); ``crowd_hidden_uri`` is a hidden match whose value is higher
       than every readable one, so an implementation that cuts before it gates shows.
 
-    **find, absent** (G2; optional, all four or none. The two refusal arms always run, using
+    **find, absent** (G2; optional, all five or none. The two refusal arms always run, using
     ``undeclared_property`` and a key of ``pair_equals`` (or ``key_equals``, ``crowd_equals``); the filtering arms run only when given):
     ``absent_property`` is declared in ``MATCH_PROPERTIES[find_label]``; ``absent_equals`` matches
     entities ``reader`` may read, at least one that has ``absent_property`` (``absent_has_uri``)
     and at least two that lack it, each carrying ``order_property`` with distinct values, and
     ``absent_has_uri`` has the highest of them. ``absent_lacks_desc`` lists those that lack it in
-    descending ``order_property`` order, the newest first.
+    descending ``order_property`` order, the newest first, and the uri order of the two must not
+    be their newest-first order, so an adapter that ignores ordering shows. ``absent_outside_uri``
+    lacks ``absent_property`` too but is outside ``absent_equals``, so the arm can tell ``equals``
+    still filtering once ``absent`` is given. ``absent_equals`` must match more than
+    ``RESULT_CAP`` entities, so that a cursor exists to replay with another ``absent``.
 
     **closure** (G3): ``closure_relationship`` is declared in ``CLOSURE_DEPTHS`` with a depth ``d``
     of at least 2; ``undeclared_relationship`` is not declared. From ``closure_start`` (both
@@ -2927,11 +2931,13 @@ class RouteReadsFixture:
         absent_equals: Optional[Mapping[str, object]] = None,
         absent_has_uri: Optional[str] = None,
         absent_lacks_desc: Optional[Sequence[str]] = None,
+        absent_outside_uri: Optional[str] = None,
     ) -> None:
-        given = [absent_property, absent_equals, absent_has_uri, absent_lacks_desc]
+        given = [absent_property, absent_equals, absent_has_uri, absent_lacks_desc,
+                 absent_outside_uri]
         if any(g is not None for g in given) and any(g is None for g in given):
             raise ValueError("absent_property, absent_equals, absent_has_uri and "
-                             "absent_lacks_desc must be given together or not at all")
+                             "absent_lacks_desc and absent_outside_uri must be given together or not at all")
         if reader.kind != "person" or full_reader.kind != "person":
             raise ValueError("reader and full_reader must both be people")
         if reader.subject == full_reader.subject:
@@ -2965,6 +2971,7 @@ class RouteReadsFixture:
         self.absent_property = absent_property
         self.absent_equals = absent_equals
         self.absent_has_uri = absent_has_uri
+        self.absent_outside_uri = absent_outside_uri
         self.absent_lacks_desc = None if absent_lacks_desc is None else list(absent_lacks_desc)
 
 
@@ -3278,13 +3285,22 @@ def check_graph_route_reads_contract(
         if with_prop != {f.absent_has_uri, *lacks}:
             _fail(op_find, "fixture: absent_equals must match exactly absent_has_uri and "
                            "absent_lacks_desc for reader")
+        if f.absent_outside_uri in with_prop:
+            _fail(op_find, "fixture: absent_outside_uri must lie outside absent_equals")
         got = uris_of(follow(op_find, lambda c: find(
             f.reader, equals=f.absent_equals, absent=[prop], cursor=c)))
+        if f.absent_outside_uri in got:
+            _fail(op_find, "G2: equals stopped filtering once absent was given; an entity "
+                           "outside equals came back")
         if f.absent_has_uri in got:
             _fail(op_find, f"G2: absent excluded nothing; an entity with {prop!r} came back")
         if set(got) != set(lacks):
             _fail(op_find, f"G2: absent must keep every matching entity that lacks {prop!r} "
                            f"and only those, got {sorted(got)}, expected {sorted(lacks)}")
+        if f.absent_outside_uri not in set(uris_of(follow(
+                op_find, lambda c: find(f.reader, absent=[prop], cursor=c)))):
+            _fail(op_find, "fixture: absent_outside_uri must lack absent_property and be "
+                           "readable by reader")
         newest = page(op_find, find(f.reader, equals=f.absent_equals, absent=[prop],
                                     order_by=f.order_property, descending=True))
         if newest is None or [i.uri for i in newest.items] != lacks[:cap]:
@@ -3292,6 +3308,17 @@ def check_graph_route_reads_contract(
                            f"newest entities lacking {prop!r}, "
                            f"expected {lacks[:cap]}, got "
                            f"{None if newest is None else [i.uri for i in newest.items]}")
+        # G5: a cursor is bound to absent as it is to equals
+        first_page = page(op_find, find(f.reader, equals=f.absent_equals,
+                                        order_by=f.order_property, descending=True))
+        if first_page is None or first_page.next_cursor is None:
+            _fail(op_find, "fixture: absent_equals must match more than RESULT_CAP entities "
+                           "reader may read, so a cursor exists to replay")
+        must_raise(op_find, CursorRefused,
+                   "G5: a cursor issued for one absent set was served for another",
+                   lambda: find(f.reader, equals=f.absent_equals, absent=[prop],
+                                order_by=f.order_property, descending=True,
+                                cursor=first_page.next_cursor))
 
     # ── G6: a batched one-hop check, each start gated (three calls of at most two starts, so
     #    RESULT_CAP of 2 is enough) ─────────────────────────────────────────────────────────

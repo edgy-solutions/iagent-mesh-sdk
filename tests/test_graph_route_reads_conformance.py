@@ -77,7 +77,9 @@ HN, BEHIND = "urn:n:h", "urn:n:behind"
 # has_neighbours over OWNS
 P1, Q1, P2, HP, HS = "urn:p:1", "urn:p:q1", "urn:p:2", "urn:p:h2", "urn:p:hs"
 
-G_HAS, G_NEW, G_OLD = "urn:i:g-has", "urn:i:g-new", "urn:i:g-old"
+# uri order of G_NEW and G_OLD is the opposite of their newest-first order
+G_HAS, G_NEW, G_OLD = "urn:i:g-has", "urn:i:g-z-new", "urn:i:g-a-old"
+G_OUT = "urn:i:g-outside"
 ENTITIES = {
     V: (ITEM, {"key": "K1", "color": "red", "tag": "v", "rank": 5}),
     H: (ITEM, {"key": "K2", "color": "red", "tag": "h", "rank": 6}),
@@ -88,6 +90,7 @@ ENTITIES = {
     G_HAS: (ITEM, {"key": "G0", "color": "green", "tag": "t", "rank": 80}),
     G_NEW: (ITEM, {"key": "G1", "color": "green", "rank": 70}),
     G_OLD: (ITEM, {"key": "G2", "color": "green", "tag": None, "rank": 60}),
+    G_OUT: (ITEM, {"key": "G3", "color": "yellow", "rank": 55}),  # lacks a tag, not green
     **{u: (NODE, {}) for u in (S, A1, A2, CN, DN, EN, HN, BEHIND)},
     **{u: (PARTY, {}) for u in (P1, Q1, P2, HP, HS)},
 }
@@ -113,7 +116,7 @@ def _fixture(**over) -> RouteReadsFixture:
         neighbour_relationship="OWNS", start_with_readable=P1, start_with_only_hidden=P2,
         hidden_start=HS,
         absent_property="tag", absent_equals={"color": "green"}, absent_has_uri=G_HAS,
-        absent_lacks_desc=[G_NEW, G_OLD],
+        absent_lacks_desc=[G_NEW, G_OLD], absent_outside_uri=G_OUT,
     )
     args.update(over)
     return RouteReadsFixture(**args)
@@ -223,11 +226,14 @@ class _R:
         have.sort(key=lambda u: ENTITIES[u][1][order_by], reverse=descending)
         return have + lack
 
+    def _query(self, label, equals, absent, order_by, descending) -> tuple:
+        return (label, tuple(sorted(equals.items())), tuple(sorted(absent)), order_by, descending)
+
     def find(self, initiator, *, label, equals=MappingProxyType({}), absent=(), order_by=None,
              descending=False, cursor=None):
         self._person(initiator, FIND)
         self._check_find_args(label, equals, order_by, absent)
-        query = (label, tuple(sorted(equals.items())), tuple(sorted(absent)), order_by, descending)
+        query = self._query(label, equals, absent, order_by, descending)
         offset = self._resume(initiator, FIND, query, cursor)
         matched = self._matches(label, equals, absent)
         passed = self._gate(initiator, FIND, matched)
@@ -650,6 +656,28 @@ class AbsentAppliedAfterTheCap(_R):
             return got
         keep = [i for i in got.rows[0].items if ENTITIES[i.uri][1].get(absent[0]) is None]
         return _find_answer(*[i.uri for i in keep]) if keep else MeshResult.empty()
+
+
+@defect(_pre(FIND) + r"G2: equals stopped filtering once absent was given")
+class AbsentDropsEquals(_R):
+    def _matches(self, label, equals, absent=()):
+        return super()._matches(label, {} if absent else equals, absent)
+
+
+@defect(_pre(FIND) + r"G2: with order_by descending, absent's first rows")
+class AbsentIgnoresDescending(_R):
+    def find(self, initiator, *, absent=(), **kw):
+        self._abs = bool(absent)
+        return super().find(initiator, absent=absent, **kw)
+
+    def _order(self, uris, order_by, descending):
+        return super()._order(uris, order_by, False if getattr(self, "_abs", False) else descending)
+
+
+@defect(_pre(FIND) + r"G5: a cursor issued for one absent set was served for another")
+class CursorNotBoundToAbsent(_R):
+    def _query(self, label, equals, absent, order_by, descending):
+        return super()._query(label, equals, (), order_by, descending)
 
 
 # G4: order, then the cap, with the gate before both
@@ -1183,7 +1211,7 @@ def _uris(result: MeshResult) -> list[str]:
 def test_absent_keeps_what_lacks_the_property_and_a_null_counts_as_lacking():
     r = _R()
     got = _uris(r.find(BOB, label=ITEM, equals={"color": "green"}, absent=["tag"]))
-    assert got == [G_NEW, G_OLD]  # G_OLD's tag is None, which counts as no value
+    assert got == [G_OLD, G_NEW]  # uri order; G_OLD's tag is None, which counts as no value
 
 
 def test_an_empty_absent_is_no_filter():
@@ -1226,7 +1254,7 @@ def test_a_fixture_naming_only_some_of_the_absent_fields_is_refused():
 
 def test_a_fixture_without_the_absent_fields_still_passes_the_check():
     _run(_R(), _fixture(absent_property=None, absent_equals=None, absent_has_uri=None,
-                        absent_lacks_desc=None))
+                        absent_lacks_desc=None, absent_outside_uri=None))
 
 
 class _NoAbsentParameter(_R):
@@ -1243,7 +1271,8 @@ def test_an_adapter_without_absent_goes_red_even_when_the_fixture_omits_the_abse
     with pytest.raises(ConformanceFailure, match=_pre(FIND) + r"G2: a caller can name an "
                                                             r"undeclared property in absent"):
         _run(_NoAbsentParameter(), _fixture(absent_property=None, absent_equals=None,
-                                            absent_has_uri=None, absent_lacks_desc=None))
+                                            absent_has_uri=None, absent_lacks_desc=None,
+                        absent_outside_uri=None))
 
 
 def test_a_fixture_whose_absent_entities_do_not_match_is_refused():
