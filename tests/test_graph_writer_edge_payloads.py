@@ -22,6 +22,7 @@ from iagent_mesh.write_results import MeshWriteResult
 PERSON = Initiator(subject="alice", kind="person")
 SERVICE = Initiator(subject="svc", kind="service")
 IDENTITY = EdgeIdentity(subject="s", verb="offers", object="o", key="urn:tool:1")
+IDENTITY2 = EdgeIdentity(subject="s", verb="offers", object="o", key="urn:tool:0")
 PAYLOAD = {"endpoint_url": "http://x", "provider": "p", "timeout_s": "30"}
 UNWRITTEN = EdgeIdentityFilter(subject="nobody")
 
@@ -73,6 +74,9 @@ def run(store, *, service=True):
         call_write_edge=lambda: store.write_edge(PERSON, identity=IDENTITY, payload=PAYLOAD),
         written_identity=IDENTITY,
         written_payload=PAYLOAD,
+        call_write_second_edge=lambda: store.write_edge(
+            PERSON, identity=IDENTITY2, payload=PAYLOAD),
+        second_identity=IDENTITY2,
         call_edge_payloads=lambda f, fields: store.edge_payloads(
             PERSON, identity_filter=f, fields=fields),
         unwritten_filter=UNWRITTEN,
@@ -84,7 +88,10 @@ def run(store, *, service=True):
 
 
 def test_the_reference_store_passes_the_arm():
-    run(Store())
+    store = Store()
+    run(store)
+    # present, absent and the two-edge order read; every refused `fields` stopped before the store
+    assert store.asked == 3
 
 
 def test_the_reference_store_is_a_MeshGraphWriter_only_with_the_method():
@@ -107,6 +114,7 @@ def test_a_payload_with_fewer_than_three_keys_is_a_fixture_error():
         check_graph_writer_edge_payloads_contract(
             call_write_edge=lambda: store.write_edge(PERSON, identity=IDENTITY, payload={"a": "1"}),
             written_identity=IDENTITY, written_payload={"a": "1", "b": "2"},
+            call_write_second_edge=lambda: None, second_identity=IDENTITY2,
             call_edge_payloads=lambda f, fl: store.edge_payloads(PERSON, identity_filter=f,
                                                                  fields=fl),
             unwritten_filter=UNWRITTEN,
@@ -119,6 +127,7 @@ def test_a_write_that_did_not_apply_fails_before_reading():
         check_graph_writer_edge_payloads_contract(
             call_write_edge=lambda: MeshWriteResult.failed("down"),
             written_identity=IDENTITY, written_payload=PAYLOAD,
+            call_write_second_edge=lambda: None, second_identity=IDENTITY2,
             call_edge_payloads=lambda f, fl: store.edge_payloads(PERSON, identity_filter=f,
                                                                  fields=fl),
             unwritten_filter=UNWRITTEN,
@@ -197,3 +206,133 @@ def test_DEFECT_returns_only_identity_like_has_edges_rows():
             return row
 
     _fails(Defect(), "identity only")
+
+
+class _Raw:
+    """A result shape `MeshResult` itself refuses to build, for defects that return one."""
+
+    def __init__(self, outcome, rows):
+        self.outcome, self.rows, self.detail = outcome, rows, None
+
+
+def test_DEFECT_returns_an_edge_twice():
+    class Defect(Store):
+        def edge_payloads(self, initiator, *, identity_filter, fields):
+            r = super().edge_payloads(initiator, identity_filter=identity_filter, fields=fields)
+            if r.outcome == "answered" and identity_filter.key is not None:
+                return MeshResult.answered(list(r.rows) * 2)
+            return r
+
+    _fails(Defect(), "one edge but produced 2")
+
+
+def test_DEFECT_swaps_subject_and_object_in_the_row():
+    class Defect(Store):
+        def _row(self, ident, payload, fields):
+            row = super()._row(ident, payload, fields)
+            row["subject"], row["object"] = row["object"], row["subject"]
+            return row
+
+    _fails(Defect(), "row subject")
+
+
+def test_DEFECT_answers_failed_for_an_unmatched_filter():
+    class Defect(Store):
+        def edge_payloads(self, initiator, *, identity_filter, fields):
+            r = super().edge_payloads(initiator, identity_filter=identity_filter, fields=fields)
+            return MeshResult.failed("no such edge") if r.outcome == "empty" else r
+
+    _fails(Defect(), "not 'empty'")
+
+
+def test_DEFECT_carries_rows_on_an_empty_result():
+    class Defect(Store):
+        def edge_payloads(self, initiator, *, identity_filter, fields):
+            r = super().edge_payloads(initiator, identity_filter=identity_filter, fields=fields)
+            if r.outcome == "empty":
+                return _Raw("empty", [{"subject": "s"}])
+            return r
+
+    _fails(Defect(), "'empty' result carried")
+
+
+def test_DEFECT_accepts_a_duplicate_name():
+    class Defect(Store):
+        def _check_fields(self, fields):
+            super()._check_fields(list(dict.fromkeys(fields)) if not isinstance(fields, str)
+                                  else fields)
+
+    _fails(Defect(), "a duplicate name.*accepted")
+
+
+def test_DEFECT_accepts_a_blank_name():
+    class Defect(Store):
+        def _check_fields(self, fields):
+            if list(fields) == [""]:
+                return
+            super()._check_fields(fields)
+
+    _fails(Defect(), "a blank name.*accepted")
+
+
+def test_DEFECT_accepts_a_whitespace_only_name():
+    class Defect(Store):
+        def _check_fields(self, fields):
+            if list(fields) == ["  "]:
+                return
+            super()._check_fields(fields)
+
+    _fails(Defect(), "whitespace-only name.*accepted")
+
+
+def test_DEFECT_raises_something_other_than_ValueError_for_bad_fields():
+    class Defect(Store):
+        def _check_fields(self, fields):
+            try:
+                super()._check_fields(fields)
+            except ValueError as exc:
+                raise TypeError(str(exc)) from exc
+
+    _fails(Defect(), "must raise ValueError, got TypeError")
+
+
+def test_DEFECT_refuses_a_service_with_the_wrong_exception():
+    class Defect(Store):
+        def edge_payloads(self, initiator, *, identity_filter, fields):
+            if initiator.kind == "service":
+                raise PermissionError("no")
+            return super().edge_payloads(initiator, identity_filter=identity_filter,
+                                         fields=fields)
+
+    _fails(Defect(), "ServiceIdentityRefused, got PermissionError")
+
+
+def test_DEFECT_returns_rows_in_the_order_they_were_written():
+    class Defect(Store):
+        def _matching(self, f):
+            for ident, payload in self.edges.items():
+                if all(b in (None, v) for b, v in zip((f.subject, f.verb, f.object, f.key),
+                                                      ident)):
+                    yield ident, payload
+
+    _fails(Defect(), "not ordered")
+
+
+def test_DEFECT_returns_rows_in_reverse_order():
+    class Defect(Store):
+        def _matching(self, f):
+            return reversed(list(super()._matching(f)))
+
+    _fails(Defect(), "not ordered")
+
+
+def test_a_second_edge_that_sorts_after_the_first_is_a_fixture_error():
+    store = Store()
+    with pytest.raises(ValueError, match="sort before"):
+        check_graph_writer_edge_payloads_contract(
+            call_write_edge=lambda: None, written_identity=IDENTITY2, written_payload=PAYLOAD,
+            call_write_second_edge=lambda: None, second_identity=IDENTITY,
+            call_edge_payloads=lambda f, fl: store.edge_payloads(PERSON, identity_filter=f,
+                                                                 fields=fl),
+            unwritten_filter=UNWRITTEN,
+        )
