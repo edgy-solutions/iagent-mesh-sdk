@@ -6,6 +6,11 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Added
+- `MeshGraphRouteReads.find` takes `absent`, a sequence of declared property names the match must have no value for (`IS NULL`: null and missing are the same), so a caller can ask for "`rerun_of` equals X and `canvas_id` is absent, newest first". A name that is not declared, is in both `equals` and `absent`, is blank, or an `absent` that is a bare `str`, raises `ValueError`. `RouteReadsFixture` takes four optional `absent_*` fields; `check_graph_route_reads_contract` runs the absent arms when they are given.
+
 ## 0.9.34 — released 2026-12-22
 
 ### Added

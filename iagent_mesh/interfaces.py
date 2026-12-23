@@ -2547,17 +2547,24 @@ class MeshGraphRouteReads(Protocol):
         *,
         label: str,
         equals: Mapping[str, object] = MappingProxyType({}),
+        absent: Sequence[str] = (),
         order_by: Optional[str] = None,
         descending: bool = False,
         cursor: Optional[str] = None,
     ) -> MeshResult:
         """Identities of the entities with ``label`` whose properties equal every pair in
-        ``equals`` (exact ``==``, all must match) that the initiator may read. An empty ``equals``
-        is no filter.
+        ``equals`` (exact ``==``, all must match) and that have no value for every property named
+        in ``absent``, that the initiator may read. An empty ``equals`` and an empty ``absent``
+        are each no filter. In Neo4j terms ``absent`` is ``IS NULL``: a null property and a
+        missing one are the same.
 
-        After ``require_person``: a key of ``equals`` not in ``MATCH_PROPERTIES.get(label, ())``
-        raises ``ValueError`` naming the property and the label, and so does an ``order_by`` not
-        in ``ORDER_PROPERTIES.get(label, ())``. A ``cursor`` is checked as described on the class.
+        After ``require_person``: a key of ``equals`` or a name in ``absent`` not in
+        ``MATCH_PROPERTIES.get(label, ())`` raises ``ValueError`` naming the property and the
+        label, and so does an ``order_by`` not in ``ORDER_PROPERTIES.get(label, ())``. A name in
+        both ``equals`` and ``absent``, a blank name in ``absent``, and an ``absent`` that is a
+        bare ``str`` (so that ``absent="x"`` is never read as a set of characters) each raise
+        ``ValueError``. A ``cursor`` is checked as described on the class, and is bound to
+        ``absent`` as it is to ``equals``.
 
         **Order.** With ``order_by``, by that property (descending if asked), ties broken by uri
         ascending; an entity without the property sorts after every entity that has it, in either

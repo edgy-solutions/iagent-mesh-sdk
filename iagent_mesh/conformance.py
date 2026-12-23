@@ -2868,6 +2868,13 @@ class RouteReadsFixture:
       order (all values distinct); ``crowd_hidden_uri`` is a hidden match whose value is higher
       than every readable one, so an implementation that cuts before it gates shows.
 
+    **find, absent** (G2; optional, all four or none, and the arms run only when given):
+    ``absent_property`` is declared in ``MATCH_PROPERTIES[find_label]``; ``absent_equals`` matches
+    entities ``reader`` may read, at least one that has ``absent_property`` (``absent_has_uri``)
+    and at least two that lack it, each carrying ``order_property`` with distinct values, and
+    ``absent_has_uri`` has the highest of them. ``absent_lacks_desc`` lists those that lack it in
+    descending ``order_property`` order, the newest first.
+
     **closure** (G3): ``closure_relationship`` is declared in ``CLOSURE_DEPTHS`` with a depth ``d``
     of at least 2; ``undeclared_relationship`` is not declared. From ``closure_start`` (both
     people may read it): ``closure_expected`` maps each node ``reader`` reaches to ``(hops, via)``
@@ -2915,7 +2922,15 @@ class RouteReadsFixture:
         start_with_readable: str,
         start_with_only_hidden: str,
         hidden_start: str,
+        absent_property: Optional[str] = None,
+        absent_equals: Optional[Mapping[str, object]] = None,
+        absent_has_uri: Optional[str] = None,
+        absent_lacks_desc: Optional[Sequence[str]] = None,
     ) -> None:
+        given = [absent_property, absent_equals, absent_has_uri, absent_lacks_desc]
+        if any(g is not None for g in given) and any(g is None for g in given):
+            raise ValueError("absent_property, absent_equals, absent_has_uri and "
+                             "absent_lacks_desc must be given together or not at all")
         if reader.kind != "person" or full_reader.kind != "person":
             raise ValueError("reader and full_reader must both be people")
         if reader.subject == full_reader.subject:
@@ -2946,6 +2961,10 @@ class RouteReadsFixture:
         self.start_with_readable = start_with_readable
         self.start_with_only_hidden = start_with_only_hidden
         self.hidden_start = hidden_start
+        self.absent_property = absent_property
+        self.absent_equals = absent_equals
+        self.absent_has_uri = absent_has_uri
+        self.absent_lacks_desc = None if absent_lacks_desc is None else list(absent_lacks_desc)
 
 
 #: A walk through cursors that has not ended after this many pages is a loop, not a long answer.
@@ -3231,6 +3250,41 @@ def check_graph_route_reads_contract(
         lambda: closure(f.full_reader, cpages[0].next_cursor))
     if op_closure not in str(closure_refusal):
         _fail(op_closure, "G5: the refusal of a cursor must name the operation")
+
+    # ── G2, absent: "has no value for" a declared property, with equals, and newest-first ──
+    if f.absent_property is not None:
+        prop, lacks = f.absent_property, f.absent_lacks_desc
+        if f.absent_has_uri in lacks or len(lacks) < 2:
+            _fail(op_find, "fixture: absent_lacks_desc must hold at least two entities and not "
+                           "absent_has_uri")
+        with_prop = set(uris_of(follow(op_find, lambda c: find(
+            f.reader, equals=f.absent_equals, order_by=f.order_property, descending=True,
+            cursor=c))))
+        if with_prop != {f.absent_has_uri, *lacks}:
+            _fail(op_find, "fixture: absent_equals must match exactly absent_has_uri and "
+                           "absent_lacks_desc for reader")
+        got = uris_of(follow(op_find, lambda c: find(
+            f.reader, equals=f.absent_equals, absent=[prop], cursor=c)))
+        if f.absent_has_uri in got:
+            _fail(op_find, f"G2: absent excluded nothing; an entity with {prop!r} came back")
+        if set(got) != set(lacks):
+            _fail(op_find, f"G2: absent must keep every matching entity that lacks {prop!r} "
+                           f"and only those, got {sorted(got)}, expected {sorted(lacks)}")
+        must_raise(op_find, ValueError,
+                   "G2: a caller can name an undeclared property in absent; find must raise "
+                   "ValueError",
+                   lambda: find(f.reader, absent=[f.undeclared_property]))
+        must_raise(op_find, ValueError,
+                   "G2: a property in both equals and absent was accepted; find must raise "
+                   "ValueError",
+                   lambda: find(f.reader, equals={prop: "x"}, absent=[prop]))
+        newest = page(op_find, find(f.reader, equals=f.absent_equals, absent=[prop],
+                                    order_by=f.order_property, descending=True))
+        if newest is None or [i.uri for i in newest.items] != lacks[:cap]:
+            _fail(op_find, "G2: with order_by descending, absent's first rows must be the "
+                           f"newest entities lacking {prop!r}, "
+                           f"expected {lacks[:cap]}, got "
+                           f"{None if newest is None else [i.uri for i in newest.items]}")
 
     # ── G6: a batched one-hop check, each start gated (three calls of at most two starts, so
     #    RESULT_CAP of 2 is enough) ─────────────────────────────────────────────────────────
