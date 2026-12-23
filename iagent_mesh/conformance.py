@@ -90,6 +90,7 @@ __all__ = [
     "check_mesh_catalogue_lineage_edges_contract",
     "check_mesh_catalogue_truncation_contract",
     "check_mesh_catalogue_identity_contract",
+    "check_mesh_catalogue_writer_contract",
     "check_system_of_record_query_contract",
     "check_system_of_record_query_independence_contract",
     "check_provenance_floor_contract",
@@ -2012,6 +2013,85 @@ def check_mesh_catalogue_identity_contract(
             _fail(where, f"admitted a {label} identity. A catalogue read refuses both a service "
                          f"and a delegate, because it records provenance only a person can be "
                          f"asked about")
+
+
+def check_mesh_catalogue_writer_contract(
+    *,
+    call_write: Callable[[str, str, Mapping[str, str]], MeshWriteResult],
+    read_back: Callable[[str], "tuple[str, Mapping[str, str]] | None"],
+    urn: str,
+    other_urn: str,
+    call_write_as_service: Callable[[], object] | None = None,
+) -> None:
+    """The `MeshCatalogueWriter.write_tool` contract. ``call_write`` is ``(urn, description,
+    properties)``. ``read_back`` is the fixture's oracle into the store, since the Protocol has no
+    read: ``(description, properties)``, or None when nothing is stored for that URN.
+
+    It proves: a first write lands; a second write to the same URN REPLACES the description and
+    the whole property map (a key absent from the second write is gone); a write touches only its
+    own URN; a blank urn, a blank property key and a non-str property value (a bool or an int)
+    each raise ``ValueError``; and, when ``call_write_as_service`` is given, a service raises
+    ``ServiceIdentityRefused``.
+    """
+    op = "catalogue.write_tool"
+    if urn == other_urn:
+        raise ValueError("urn and other_urn must differ")
+
+    # THE ORACLE MUST DISCRIMINATE: an absent URN and a stored one must read back differently.
+    before = read_back(urn)
+    if before is not None:
+        _fail(op, f"fixture error: read_back({urn!r}) before any write returned {before!r}, not "
+                  f"None, so the oracle cannot tell a write from no write")
+
+    def landed(res: MeshWriteResult, step: str) -> None:
+        if res.outcome != "written":
+            _fail(op, f"{step} did not apply: outcome={res.outcome!r}, detail={res.detail!r}")
+
+    first = ("first", {"a": "1", "b": "2"})
+    landed(call_write(urn, first[0], dict(first[1])), "first write")
+    got = read_back(urn)
+    if got is None or (got[0], dict(got[1])) != first:
+        _fail(op, f"after the first write read_back returned {got!r}, expected "
+                  f"{(first[0], dict(first[1]))!r}")
+
+    second = ("second", {"b": "3", "c": "4"})
+    landed(call_write(urn, second[0], dict(second[1])), "second write")
+    got = read_back(urn)
+    if got is None or (got[0], dict(got[1])) != second:
+        _fail(op, f"a second write to the same urn must REPLACE the description and the whole "
+                  f"property map, not merge: read_back returned {got!r}, expected "
+                  f"{(second[0], dict(second[1]))!r}")
+
+    leaked = read_back(other_urn)
+    if leaked is not None:
+        _fail(op, f"a write touches only its own urn, but read_back({other_urn!r}) returned "
+                  f"{leaked!r}")
+
+    for what, args in (
+        ("a blank urn", ("  ", "d", {"k": "v"})),
+        ("a blank property key", (urn, "d", {"": "v"})),
+        ("a bool property value", (urn, "d", {"k": True})),
+        ("an int property value", (urn, "d", {"k": 5})),
+    ):
+        try:
+            call_write(*args)
+        except ValueError:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"{what} must raise ValueError; got {type(exc).__name__}: {exc}")
+        else:
+            _fail(op, f"{what} must raise ValueError; got no exception")
+
+    if call_write_as_service is not None:
+        try:
+            call_write_as_service()
+        except ServiceIdentityRefused:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"a service must be refused with ServiceIdentityRefused; got "
+                      f"{type(exc).__name__}: {exc}")
+        else:
+            _fail(op, "admitted a service identity; a catalogue write is person or delegate only")
 
 
 # ── check_graph_writer_write_node_contract, added 2026-10-01 — opens v0.9.6 scope, for Lane 1

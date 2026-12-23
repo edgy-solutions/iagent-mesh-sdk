@@ -2200,6 +2200,53 @@ class MeshOntologyWriter(Protocol):
         """
 
 
+@runtime_checkable
+class MeshCatalogueWriter(Protocol):
+    """A catalogue write for a tool's properties. Added 2026-12-22 for the invincible-agent
+    registrar, which writes a tool's properties to the catalogue when the tool registers.
+
+    It is a sibling of :class:`MeshCatalogue`, not a method on it, because the read Protocols stay
+    read-only (see "the write half, ruled 2026-09-27"). It has one method, ``write_tool``. URNs
+    are opaque: carried and compared, never parsed, as :class:`MeshCatalogue` says.
+    """
+
+    def write_tool(
+        self,
+        initiator: Initiator,
+        *,
+        urn: str,
+        description: str = "",
+        properties: Mapping[str, str] = MappingProxyType({}),
+    ) -> MeshWriteResult:
+        """Write a tool's description and custom properties to the catalogue, keyed by ``urn``.
+        The DataHub implementation maps this to one properties aspect on the tool's model entity.
+
+        Person or delegate only: ``initiator.require_person_or_delegate(...)``. A service is
+        refused by raising :class:`ServiceIdentityRefused`.
+
+        UPSERT BY URN, AND IT REPLACES. A second write to the same ``urn`` replaces the
+        description and the WHOLE property map. A key present in the first write and absent from
+        the second is gone afterwards. It never merges, because a tool registered again with
+        fewer properties must not keep stale ones. An empty ``description`` means no description.
+
+        ``ValueError`` is raised BEFORE the store is asked when ``urn`` is blank, when any
+        property key is blank, or when any property value is not a ``str``. A bool or an int is
+        refused, not coerced.
+
+        This does NOT check that ``urn`` names a known tool or class. The catalogue holds what it
+        is given.
+
+        | outcome | when | detail |
+        |---|---|---|
+        | ``written`` | the catalogue accepted the write | none |
+        | ``failed`` | the catalogue was asked and raised or answered with an error | required |
+        | ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | required |
+
+        ``refused`` is not returned: identity and input failures raise. ``written_without_vector``
+        never applies, because nothing here carries a vector.
+        """
+
+
 # ── the governed query path: MeshGraphExplore, DRAFT — docs/governed_query_path_spec.md ────────
 
 
