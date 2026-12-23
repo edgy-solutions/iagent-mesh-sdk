@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 
+import re
+
 import pytest
 
 from iagent_mesh import MeshCatalogueWriter, check_mesh_catalogue_writer_contract
@@ -175,6 +177,16 @@ class StoresThenValidates(RefWriter):
         return MeshWriteResult.written()
 
 
+class StoresBlankUrnThenRefuses(RefWriter):
+    """Refuses a blank urn, but only after storing under it; every other refusal is clean."""
+
+    def write_tool(self, initiator, *, urn, description="", properties=None):
+        if not urn.strip():
+            self._put(urn, description, properties or {})
+        return super().write_tool(initiator, urn=urn, description=description,
+                                  properties=properties)
+
+
 class StoresThenRefusesService(RefWriter):
     def write_tool(self, initiator, *, urn, description="", properties=None):
         if initiator.kind == "service":
@@ -264,6 +276,7 @@ class StoresButReportsFailed(RefWriter):
         (MergesOnEmptyMap, "an empty map means no properties"),
         (StoresThenValidates, "a refused write must not reach the store"),
         (StoresThenRefusesService, "after the refused service write"),
+        (StoresBlankUrnThenRefuses, r"after the refused writes read_back\('  '\) returned"),
         (WhitespaceKeyOk, "a blank property key must raise ValueError"),
         (EmptyKeyOk, "an empty property key must raise ValueError"),
         (EmptyUrnOk, "an empty urn must raise ValueError"),
@@ -291,5 +304,6 @@ def test_reference_service_raises_service_identity_refused():
 def test_a_half_applied_refusal_is_caught_without_the_service_step():
     """The check after the refused writes stands alone: with no service call to fall back on, a
     writer that stores before it raises ValueError still fails."""
-    with pytest.raises(ConformanceFailure, match="after the refused writes"):
+    with pytest.raises(ConformanceFailure,
+                       match="after the refused writes read_back" + re.escape(f"({URN!r})")):
         run_arm(StoresThenValidates(), service=False)
