@@ -6,6 +6,13 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Added
+- `MeshGraphRouteReads.neighbours` reads one hop in either direction (`direction="out"` or `"in"`, no default), paged by offset, with a total, and the page model `CountedPage(items, cap, offset, total)`. A start that passes the gate always answers `answered` with one `CountedPage`, even an empty one, so "none for you" is told apart from "absent or gated out" (`empty`) in one call. Both ends are gated, a gated-out neighbour is audited and never counted, and `MeshGraphExplore.traverse` is unchanged. `graph.route.neighbours` joins `ROUTE_READ_OPERATIONS`.
+- `check_graph_route_reads_neighbours_contract` and `NeighboursFixture` test it, apart from `RouteReadsFixture`, so existing fixtures keep passing.
+- `MeshGraphRouteReads` is a draft that no engine builds, and it now has a fourth method: an implementation without `neighbours` no longer passes `isinstance(x, MeshGraphRouteReads)`.
+
 ## 0.9.34 — released 2026-12-22
 
 ### Added

@@ -1927,6 +1927,33 @@ neighbour counting only if it passes the gate:
 | ``failed`` | the store was asked and raised | none | required |
 | ``unreachable`` | the store could not be asked | none | required |
 
+`neighbours(initiator, *, of_identity, relationship, direction, label, order_by=None,
+descending=False, offset=0)`: the entities with `label` one `relationship` hop from `of_identity`,
+paged by offset, with a total. `direction="out"` returns the entities `of_identity` has an edge TO;
+`direction="in"` returns the entities that have an edge to `of_identity`. Each neighbour once,
+however many edges it has. `direction` has no default. The gate (C1) runs at both ends: a start
+that fails it answers `empty`, exactly as an absent one does, and each neighbour is gated before
+ordering, before the offset and before the cap. Order is as `find`'s (by `order_by`, ties by uri,
+an entity lacking the property last in either direction; else uri ascending). **A start that
+passes the gate always answers `answered`**, with exactly one `CountedPage(items, cap, offset,
+total)` even when it holds no items, so "the start exists for you and has none" is told apart from
+"absent or gated out" in one call, with no second read. `total` counts only entities that passed
+the gate. A gated-out neighbour is a `RedactionRecord`, never counted and never in `detail`; a
+gated-out start is one too, as in `closure`. An offset carries no permission and each page is
+gated when read, so two pages read at different times may overlap or skip if the graph changed.
+`ValueError` after the identity check and before any read: a blank `of_identity`, `relationship`
+or `label`, a `direction` other than `"out"`/`"in"`, an `order_by` not declared for `label`, an
+`offset` that is not an int, is a bool or is negative. `CountedPage` refuses any page that is not
+`max(0, min(cap, total - offset))` items long. **`MeshGraphExplore.traverse` is unchanged**: it
+stays outward only and the model-facing set stays as it is.
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| ``answered`` | the start passes the gate | exactly one ``CountedPage`` of ``EntityIdentity``, items possibly empty | none |
+| ``empty`` | the start is absent or gated out | none | none |
+| ``failed`` | the store was asked and raised | none | required |
+| ``unreachable`` | the store could not be asked | none | required |
+
 Conformance: `check_graph_route_reads_contract(reads=..., fixture=RouteReadsFixture(...),
 read_audit=...)`. The fixture is the implementer's own: two people, a label with a visible and a
 hidden entity sharing a filter, a key filter, an undeclared property, an ordered crowd larger than
@@ -1934,3 +1961,11 @@ hidden entity sharing a filter, a key filter, an undeclared property, an ordered
 node, a node reachable only through it and a node one hop past the depth, and a relationship with
 a readable start, a start whose only neighbour is hidden and a hidden start. Every failure is
 tagged `declarations`, `fixture`, `C1`, `C2`, `C3`, `G1` to `G6` or `caps`.
+
+`neighbours` has its own arm, so existing fixtures keep passing:
+`check_graph_route_reads_neighbours_contract(reads=..., fixture=NeighboursFixture(...),
+read_audit=...)`. It proves direction (both kinds of neighbour on one start and relationship),
+that only the relationship and only the label count, that a two-edge neighbour appears once, that
+a gated-out neighbour is absent, uncounted and audited, that a gated-out start reads as an absent
+one, that a readable start with no readable neighbour answers an empty page, paging by offset with
+a total, order, validation and the refusal of a service and a delegate.
