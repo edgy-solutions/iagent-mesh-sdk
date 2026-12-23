@@ -9,7 +9,8 @@ Pure `ast`: the scanned package is parsed, never imported or executed. File disc
 `sdk_adoption._iter_py_files` and its skip list.
 
 A "Cypher read" is a string the parser sees (a str constant, an f-string with each `{...}`
-replaced by a placeholder, or a `+` chain with at least one literal piece, or made only of names that all resolve) that matches `MATCH (` and
+replaced by a placeholder, or a `+` chain at least one of whose pieces is a literal or a name that
+resolves, every other piece becoming a placeholder) that matches `MATCH (` and
 `RETURN` case-insensitively and contains none of CREATE, MERGE, SET, DELETE, DETACH, REMOVE in
 UPPER case (so the words "set" and "delete" in prose do not hide a read). Docstrings are never
 queries. Several reads in one function are one site, at the line of the first, and the site
@@ -25,8 +26,9 @@ other constants resolves too; a cycle, or a chain deeper than 10, stops and the 
 placeholder. A zero-argument str method called on a resolved name (`strip`, `lstrip`, `rstrip`,
 `upper`, `lower`) is applied to its text, so `_RETURN.rstrip()` resolves; no other call does.
 A bare name is never a read by itself, but a `+` chain of names with no literal (`_M + _R`)
-is a string expression when every name resolves, and counts like any other; a chain naming an
-unresolvable name is not counted. COUNTING: a read is counted once per string expression, at
+is a string expression when any of its names resolves, and counts like any other. A piece that does
+not resolve becomes a placeholder wherever it sits, as it does beside a literal, so `x + _M + _R`,
+`_M + x + _R` and `_M + _R + x` each count one read. COUNTING: a read is counted once per string expression, at
 the site that holds the expression. A constant that is only a fragment (`_RETURN = "RETURN ..."`,
 `_MATCH_FILTER = "MATCH (n) WHERE ..."`) is not a read and does not become a site because a read
 uses it. A constant that is a full read is a site of its own, and is counted again, at the
@@ -37,7 +39,8 @@ by a helper in another function, is invisible at its call site. A query built by
 counted at the helper, not at its callers, and a query only ever read from a file is not counted
 at all. A constant defined in another file, a class attribute or a function local is not
 resolved: a name that cannot be resolved stays a placeholder, so a query whose MATCH or RETURN
-sits only in such a name is not seen.
+sits only in such a name is not seen. A constant that extends itself (`Q = Q + " LIMIT 1"`)
+resolves to its last assignment, where its own name is a cycle, so its earlier text is lost.
 """
 
 from __future__ import annotations
@@ -198,36 +201,14 @@ def _text(node: ast.AST, consts: dict, stack: tuple = ()) -> str | None:
     return None
 
 
-def _has_literal(node: ast.AST) -> bool:
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _has_literal(node.left) or _has_literal(node.right)
-    return isinstance(node, ast.JoinedStr) or (
-        isinstance(node, ast.Constant) and isinstance(node.value, str)
-    )
-
-
-def _leaves(node: ast.AST) -> list[ast.AST]:
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _leaves(node.left) + _leaves(node.right)
-    return [node]
-
-
-def _names_only_chain(node: ast.AST, consts: dict) -> bool:
-    """A `+` chain with no literal whose every piece is a name (or a str method on one) that
-    resolves to a string: `_MATCH + _RETURN`. A piece that does not resolve disqualifies it."""
-    return all(
-        isinstance(leaf, (ast.Name, ast.Call)) and _text(leaf, consts) is not None
-        for leaf in _leaves(node)
-    )
-
-
 def _string_of(node: ast.AST, consts: dict) -> str | None:
     """The text of a string expression a read can be, or None. A bare name or call is not one."""
     if isinstance(node, (ast.Constant, ast.JoinedStr)):
         return _text(node, consts)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        if _has_literal(node) or _names_only_chain(node, consts):
-            return _text(node, consts)
+        # A `+` chain is a string expression when any piece is a literal or a name that
+        # resolves; `_text` puts a placeholder in for every other piece, wherever it sits.
+        return _text(node, consts)
     return None
 
 

@@ -556,13 +556,42 @@ def test_a_chain_of_names_that_resolves_to_a_non_read_is_not_counted(tmp_path):
     assert _reads(tmp_path, src) == []
 
 
-def test_a_chain_naming_an_unresolvable_name_is_not_counted_and_does_not_crash(tmp_path):
+def test_a_chain_whose_resolved_names_hold_no_read_is_not_counted_and_does_not_crash(tmp_path):
+    # The unresolvable piece is a placeholder; _M alone has no RETURN, so no text is a read.
     src = (
         '_M = "MATCH (n) "\n'
         "def f(self):\n    return _M + other_module.RET\n"
         "def g():\n    return _M + _MISSING\n"
         "def h():\n    return 1 + 2\n"
     )
+    assert _reads(tmp_path, src) == []
+
+
+@pytest.mark.parametrize("expr", ["x + _M + _R", "_M + x + _R", "_M + _R + x",
+                                  "obj.attr + _M + _R", "_M + _R.rstrip() + run()"])
+def test_an_unresolvable_piece_in_a_names_only_chain_counts_one_read_wherever_it_sits(tmp_path, expr):
+    src = (
+        '_M = "MATCH (n:Item) WHERE n.k = $k "\n'
+        '_R = "RETURN n"\n'
+        f"def f(x, obj, run):\n    return {expr}\n"
+    )
+    assert _reads(tmp_path, src) == [("f", 1)]
+
+
+def test_a_names_only_chain_of_three_pieces_is_counted_only_as_a_whole(tmp_path):
+    # Only all three together hold MATCH and RETURN: no two-piece sub-chain is a read.
+    src = (
+        '_M = "MATCH (n:Item) "\n'
+        '_W = "WHERE n.k = $k "\n'
+        '_R = "RETURN n"\n'
+        "def f():\n    return _M + _W + _R\n"
+        "def g():\n    return _W + _R\n"
+    )
+    assert _reads(tmp_path, src) == [("f", 1)]
+
+
+def test_a_chain_in_which_nothing_resolves_is_not_a_string_expression(tmp_path):
+    src = "def f(a, b, obj):\n    return a + b + obj.MATCH_RETURN\n"
     assert _reads(tmp_path, src) == []
 
 
