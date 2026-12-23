@@ -3331,7 +3331,8 @@ class NeighboursFixture:
       have a ``relationship`` edge TO ``start`` (one of them, ``double_edge_uri``, has two such
       edges); ``out_expected`` the readable ones ``start`` has an edge TO. The two sets are
       disjoint and neither is empty. ``hidden_in_uri`` is a hidden entity with ``label`` that has
-      an edge TO ``start``.
+      an edge TO ``start``; ``hidden_out_uri`` a hidden entity with ``label`` that ``start`` has
+      an edge TO. The gate is checked at both ends, in either direction.
     - ``other_relationship``: a different relationship. ``other_relationship_uris`` are readable
       entities with ``label`` joined to ``start`` by it, in either direction, and by
       ``relationship`` in neither.
@@ -3366,6 +3367,7 @@ class NeighboursFixture:
     out_expected: tuple
     double_edge_uri: str
     hidden_in_uri: str
+    hidden_out_uri: str
     other_relationship: str
     other_relationship_uris: tuple
     other_label: str
@@ -3496,6 +3498,8 @@ def check_graph_route_reads_neighbours_contract(
     # ── 1. direction ──────────────────────────────────────────────────────────────────────
     in_r, in_audit = audited(lambda: read(f.reader, direction="in"))
     in_page = page(in_r, 0, shape=False)
+    out_r, out_audit = audited(lambda: read(f.reader, direction="out"))
+    page(out_r, 0, shape=False)
     in_uris = every(f.reader, shape=False)
     out_uris = every(f.reader, shape=False, direction="out")
     if set(in_uris) & set(f.out_expected):
@@ -3503,6 +3507,9 @@ def check_graph_route_reads_neighbours_contract(
                   "pointing INTO the start")
     if set(out_uris) & set(f.in_expected):
         _fail(op, "direction: 'out' returned an entity that points to start")
+    if f.hidden_out_uri in out_uris:
+        _fail(op, "C1: reader's 'out' neighbours hold hidden_out_uri, an entity it may not read. "
+                  "The gate applies to a neighbour in either direction")
 
     # ── 2, 3. only the relationship, only the label ───────────────────────────────────────
     for direction, got in (("in", in_uris), ("out", out_uris)):
@@ -3544,8 +3551,12 @@ def check_graph_route_reads_neighbours_contract(
     if full_in != in_all:
         _fail(op, "fixture: full_reader's direction 'in' from start must return in_expected and "
                   "hidden_in_uri, or the check cannot tell a gate from no gate")
-    if every(f.full_reader, direction="out") != sorted(f.out_expected):
-        _fail(op, "fixture: full_reader's direction 'out' from start must return out_expected")
+    out_all = sorted(set(f.out_expected) | {f.hidden_out_uri})
+    full_out = every(f.full_reader, direction="out")
+    if full_out != out_all or f.hidden_out_uri in f.in_expected or f.hidden_out_uri == f.hidden_in_uri:
+        _fail(op, "fixture: full_reader's direction 'out' from start must return out_expected and "
+                  "hidden_out_uri (a different entity from hidden_in_uri), or the check cannot "
+                  "tell a gate from no gate")
     if set(f.in_expected) & set(f.out_expected) or not f.in_expected or not f.out_expected:
         _fail(op, "fixture: in_expected and out_expected must be non-empty and disjoint")
     if f.double_edge_uri not in f.in_expected:
@@ -3577,8 +3588,6 @@ def check_graph_route_reads_neighbours_contract(
     if crowd_full.total != len(f.crowd_expected) + 1 or uris(crowd_full)[:1] != [f.crowd_hidden_uri]:
         _fail(op, "fixture: full_reader's crowd must hold crowd_expected and crowd_hidden_uri, "
                   "with crowd_hidden_uri first by uri")
-    if f.crowd_hidden_uri >= f.crowd_expected[0]:
-        _fail(op, "fixture: crowd_hidden_uri must sort before every entity of crowd_expected")
     if set(f.crowd_order_desc) != set(f.crowd_expected) or set(f.crowd_order_asc) != set(
             f.crowd_expected) or len(f.crowd_order_desc) != len(f.crowd_expected):
         _fail(op, "fixture: crowd_order_desc and crowd_order_asc must each list crowd_expected")
@@ -3593,6 +3602,11 @@ def check_graph_route_reads_neighbours_contract(
                   f"records for {op} and reader's subject totalling 1, got {in_audit!r}")
     if in_r.detail is not None:
         _fail(op, f"C2: an answered read carries detail {in_r.detail!r}")
+    if sum(r.redacted_count for r in out_audit) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op for r in out_audit
+    ):
+        _fail(op, f"C2: one hidden 'out' neighbour was gated out, so the audit must hold "
+                  f"redaction records for {op} and reader's subject totalling 1, got {out_audit!r}")
 
     # ── 6. a gated-out start is an absent one ─────────────────────────────────────────────
     hidden_r, hidden_audit = audited(lambda: read(f.reader, start=f.hidden_start))
@@ -3721,10 +3735,22 @@ def check_graph_route_reads_neighbours_contract(
             if op not in str(e):
                 _fail(op, f"C3: the refusal of a {who.kind} must name the operation, got "
                           f"{str(e)!r}")
-            continue
         except Exception as e:  # noqa: BLE001
             _fail(op, f"C3: a {who.kind} identity must be refused with {refusal.__name__}, got "
                       f"{type(e).__name__}: {e}")
-        _fail(op, f"C3: a {who.kind} identity was served ({got.outcome!r}) instead of refused "
-                  f"with {refusal.__name__}. Reads are person-only, and the gate input must be "
-                  f"a person")
+        else:
+            _fail(op, f"C3: a {who.kind} identity was served ({got.outcome!r}) instead of refused "
+                      f"with {refusal.__name__}. Reads are person-only, and the gate input must be "
+                      f"a person")
+        # the identity check comes before the arguments are validated
+        try:
+            got = read(who, start=" ")
+        except refusal:
+            pass
+        except Exception as e:  # noqa: BLE001
+            _fail(op, f"C3: a {who.kind} with a blank of_identity must be refused with "
+                      f"{refusal.__name__} before the arguments are validated, got "
+                      f"{type(e).__name__}: {e}")
+        else:
+            _fail(op, f"C3: a {who.kind} with a blank of_identity was served ({got.outcome!r}) "
+                      f"instead of refused with {refusal.__name__}")

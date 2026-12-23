@@ -1973,8 +1973,8 @@ tagged `declarations`, `fixture`, `C1`, `C2`, `C3`, `G1` to `G6` or `caps`.
 `check_graph_route_reads_neighbours_contract(reads=..., fixture=NeighboursFixture(...),
 read_audit=...)`. It proves direction (both kinds of neighbour on one start and relationship),
 that only the relationship and only the label count, that a two-edge neighbour appears once, that
-a gated-out neighbour is absent, uncounted and audited, that a gated-out start reads as an absent
+a gated-out neighbour, inward or outward, is absent, uncounted and audited, that a gated-out start reads as an absent
 one, that a readable start with no readable neighbour answers an empty page, paging by offset with
 a total, order, validation, `fields` (F1 to F5: identities without it, the same page with it, `None`
 for a lacking property, the four refusals, and no gated-out row) and the refusal of a service and a
-delegate.
+delegate, which comes before the arguments are validated.

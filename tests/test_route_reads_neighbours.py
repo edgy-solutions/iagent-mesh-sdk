@@ -33,6 +33,7 @@ from iagent_mesh.interfaces import (
     MeshGraphExplore,
     MeshGraphRouteReads,
     RedactionRecord,
+    DelegateIdentityRefused,
     ServiceIdentityRefused,
 )
 from iagent_mesh.results import MeshResult
@@ -47,6 +48,7 @@ REL, OREL = "SUBJECT_TO", "MENTIONS"
 S, ABSENT = "urn:s:start", "urn:s:never"
 A, B, C, HIN = "urn:n:a", "urn:n:b", "urn:n:c", "urn:n:0h"  # point into S; B by two edges
 X, Y = "urn:n:x", "urn:n:y"  # S points to them
+HOUT = "urn:n:0hout"  # hidden; S points to it
 OR1, OR2 = "urn:n:orel1", "urn:n:orel2"  # joined to S by another relationship
 OL1, OL2 = "urn:o:1", "urn:o:2"  # another label, joined by REL
 OH, HH = "urn:s:onlyhidden", "urn:n:hh"
@@ -57,7 +59,7 @@ CH = "urn:n:0hidden"  # hidden, and sorts before every readable crowd member
 
 ENTITIES = {
     S: (PART, {}), OH: (PART, {}), HS: (PART, {}), CS: (PART, {}),
-    **{u: (PART, {}) for u in (B, HIN, X, Y, OR1, OR2, HH, P1)},
+    **{u: (PART, {}) for u in (B, HIN, HOUT, X, Y, OR1, OR2, HH, P1)},
     A: (PART, {"mpn": "MPN-A", "secret": "s"}), C: (PART, {"mpn": "MPN-C"}),
     **{u: (OTHER, {}) for u in (OL1, OL2)},
     # ranks: a tie (c1, c3), a missing value (c4)
@@ -66,18 +68,19 @@ ENTITIES = {
     CH: (PART, {"rank": 99}),
 }
 EDGES = {  # relationship -> (from, to), repeats are parallel edges
-    REL: [(A, S), (B, S), (B, S), (C, S), (HIN, S), (S, X), (S, Y), (OL1, S), (S, OL2),
+    REL: [(A, S), (B, S), (B, S), (C, S), (HIN, S), (S, X), (S, Y), (S, HOUT), (OL1, S), (S, OL2),
           (HH, OH), (P1, HS), *[(u, CS) for u in (*CROWD, CH)]],
     OREL: [(OR1, S), (S, OR2)],
 }
-HIDDEN = {HIN, HH, HS, CH}
-GRANTS = {"alice": set(ENTITIES) - HIDDEN, "bob": set(ENTITIES)}
+HIDDEN = {HIN, HOUT, HH, HS, CH}
+GRANTS = {"alice": set(ENTITIES) - HIDDEN, "bob": set(ENTITIES),
+          "carol": set(ENTITIES) - HIDDEN}  # carol reads what alice reads, so a fixture naming her cannot tell a gate
 
 
 def _fixture(**over) -> NeighboursFixture:
     args = dict(
         reader=ALICE, full_reader=BOB, absent_uri=ABSENT, relationship=REL, label=PART, start=S,
-        in_expected=(A, B, C), out_expected=(X, Y), double_edge_uri=B, hidden_in_uri=HIN,
+        in_expected=(A, B, C), out_expected=(X, Y), double_edge_uri=B, hidden_in_uri=HIN, hidden_out_uri=HOUT,
         other_relationship=OREL, other_relationship_uris=(OR1, OR2),
         other_label=OTHER, other_label_uris=(OL1, OL2),
         start_with_only_hidden=OH, hidden_start=HS,
@@ -307,11 +310,26 @@ def test_a_CountedPage_is_frozen_and_refuses_extra_fields():
 @pytest.mark.parametrize("over,why", [
     (dict(out_expected=(A, B, C)), r"fixture 'neighbours: direction' does not discriminate"),
     (dict(crowd_order_desc=tuple(CROWD)), r"fixture 'neighbours: order' does not discriminate"),
-    (dict(crowd_hidden_uri="urn:n:zzz"), r"fixture:"),
+    (dict(full_reader=Initiator(subject="carol", kind="person")),
+     r"fixture 'neighbours: gate' does not discriminate"),
+    (dict(hidden_out_uri=OR2), r"fixture: full_reader's direction 'out' from start must return"),
+    (dict(hidden_out_uri=HIN), r"fixture: full_reader's direction 'out' from start must return"),
+    (dict(crowd_hidden_uri="urn:n:zzz"), r"fixture: full_reader's crowd must hold crowd_expected and "
+                                         r"crowd_hidden_uri"),
+    (dict(start_with_only_hidden=S), r"fixture: full_reader must see exactly one 'in' neighbour of "
+                                     r"start_with_only_hidden"),
 ])
 def test_a_fixture_that_cannot_tell_the_defect_from_the_fix_is_refused(over, why):
     with pytest.raises(ConformanceFailure, match=why):
         _run(_N(), _fixture(**over))
+
+
+def test_a_fixture_whose_crowd_is_not_larger_than_the_cap_is_refused():
+    class BigCap(_N):
+        RESULT_CAP = 10
+
+    with pytest.raises(ConformanceFailure, match=r"fixture: crowd_expected must hold more than RESULT_CAP"):
+        _run(BigCap())
 
 
 def test_the_fixture_needs_two_different_people():
@@ -513,6 +531,201 @@ class ForgetsToValidateTheOrderProperty(_N):
         super()._validate(of_identity, relationship, direction, label, None, offset, fields)
 
 
+# ── planted defects, second round: one per check the first round left without a defect ───────
+
+
+class _Dirs(_N):
+    """A reference that remembers which direction it was asked for, so a defect can break one."""
+
+    _dir = None
+
+    def neighbours(self, initiator, **kw):
+        self._dir = kw.get("direction")
+        return super().neighbours(initiator, **kw)
+
+
+class EchoesTheWrongCap(_N):
+    def _build(self, items, offset, total):
+        return _lying(items, offset, total, cap=CAP + 1)
+
+
+class EchoesTheWrongOffset(_N):
+    def _build(self, items, offset, total):
+        return _lying(items, offset + 1, total)
+
+
+class IgnoresTheLabel(_N):
+    def _found(self, start, relationship, direction, label):
+        return [u for lab in (PART, OTHER) for u in super()._found(start, relationship, direction, lab)]
+
+
+class OutMissesOneNeighbour(_Dirs):
+    def _found(self, start, relationship, direction, label):
+        got = super()._found(start, relationship, direction, label)
+        return got[1:] if self._dir == "out" else got
+
+
+class OutComesOutOfUriOrder(_Dirs):
+    def _order(self, uris, order_by, descending):
+        if self._dir == "out" and order_by is None:
+            return sorted(uris, reverse=True)
+        return super()._order(uris, order_by, descending)
+
+
+class InComesOutOfUriOrder(_Dirs):
+    def _order(self, uris, order_by, descending):
+        if self._dir == "in" and order_by is None:
+            return sorted(uris, reverse=True)
+        return super()._order(uris, order_by, descending)
+
+
+def _record_of(subject=None, operation=None):
+    def rec(self, who, n):
+        self.audit.append(RedactionRecord(subject=subject or who.subject,
+                                          operation=operation or OP, redacted_count=n))
+    return rec
+
+
+def _wrong_record_on_a_neighbour(name, **bad):
+    rec = _record_of(**bad)
+
+    def _gate(self, who, found):
+        passed = [u for u in found if self._may_read(who, u)]
+        if len(passed) != len(found):
+            rec(self, who, len(found) - len(passed))
+        return passed
+    return type(name, (_N,), {"_gate": _gate})
+
+
+def _wrong_record_on_a_start(name, **bad):
+    rec = _record_of(**bad)
+
+    def _start_denied(self, who):
+        rec(self, who, 1)
+        return MeshResult.empty()
+    return type(name, (_N,), {"_start_denied": _start_denied})
+
+
+NeighbourRecordNamesTheWrongSubject = _wrong_record_on_a_neighbour(
+    "NeighbourRecordNamesTheWrongSubject", subject="mallory")
+NeighbourRecordNamesTheWrongOperation = _wrong_record_on_a_neighbour(
+    "NeighbourRecordNamesTheWrongOperation", operation="graph.route.find")
+StartRecordNamesTheWrongSubject = _wrong_record_on_a_start(
+    "StartRecordNamesTheWrongSubject", subject="mallory")
+StartRecordNamesTheWrongOperation = _wrong_record_on_a_start(
+    "StartRecordNamesTheWrongOperation", operation="graph.route.find")
+
+
+class AGatedOutStartCarriesADetail(_N):
+    def _start_denied(self, who):
+        self._record(who, 1)
+        return MeshResult(outcome="empty", detail="withheld")
+
+
+class AGatedOutStartWritesNoRecord(_N):
+    def _start_denied(self, who):
+        return MeshResult.empty()
+
+
+class IgnoresDescendingFalse(_N):
+    def _order(self, uris, order_by, descending):
+        return super()._order(uris, order_by, True)
+
+
+def _lenient(name, fix):
+    """A store that tidies one bad argument and carries on, so it never raises for it."""
+
+    def neighbours(self, initiator, **kw):
+        return _N.neighbours(self, initiator, **fix(kw))
+    return type(name, (_N,), {"neighbours": neighbours})
+
+
+def _swap(key, bad, good):
+    return lambda kw: {**kw, key: good} if kw.get(key) == bad and type(kw.get(key)) is type(bad) else kw
+
+
+AcceptsABlankOfIdentity = _lenient("AcceptsABlankOfIdentity", _swap("of_identity", " ", S))
+AcceptsAnEmptyOfIdentity = _lenient("AcceptsAnEmptyOfIdentity", _swap("of_identity", "", S))
+AcceptsABlankRelationship = _lenient("AcceptsABlankRelationship", _swap("relationship", " ", REL))
+AcceptsABlankLabel = _lenient("AcceptsABlankLabel", _swap("label", " ", PART))
+AcceptsAnUnknownDirection = _lenient("AcceptsAnUnknownDirection", _swap("direction", "sideways", "in"))
+AcceptsADirectionInCapitals = _lenient("AcceptsADirectionInCapitals", _swap("direction", "IN", "in"))
+AcceptsABoolOffset = _lenient("AcceptsABoolOffset", _swap("offset", True, 0))
+AcceptsAFloatOffset = _lenient("AcceptsAFloatOffset", _swap("offset", 1.0, 0))
+AcceptsAStringOffset = _lenient("AcceptsAStringOffset", _swap("offset", "0", 0))
+
+
+class RaisesTypeErrorForAStringOffset(_N):
+    def neighbours(self, initiator, **kw):
+        if isinstance(kw.get("offset"), str):
+            raise TypeError("offset must be an int")
+        return super().neighbours(initiator, **kw)
+
+
+def _order_message(name, text):
+    def _validate(self, of_identity, relationship, direction, label, order_by, offset, fields=()):
+        _N._validate(self, of_identity, relationship, direction, label, None, offset, fields)
+        if order_by is not None and order_by not in self.ORDER_PROPERTIES.get(label, ()):
+            raise ValueError(text(order_by, label))
+    return type(name, (_N,), {"_validate": _validate})
+
+
+OrderMessageNamesNeither = _order_message("OrderMessageNamesNeither", lambda p, l: "order_by is not allowed")
+OrderMessageNamesOnlyTheProperty = _order_message(
+    "OrderMessageNamesOnlyTheProperty", lambda p, l: f"{p!r} is not allowed")
+OrderMessageNamesOnlyTheLabel = _order_message(
+    "OrderMessageNamesOnlyTheLabel", lambda p, l: f"order_by is not allowed for {l!r}")
+
+
+class ServiceRefusalDoesNotNameTheOperation(_N):
+    def _person(self, who):
+        if who.kind == "service":
+            raise ServiceIdentityRefused("refused")
+        super()._person(who)
+
+
+class DelegateRefusalDoesNotNameTheOperation(_N):
+    def _person(self, who):
+        if who.kind == "delegate":
+            raise DelegateIdentityRefused("refused")
+        super()._person(who)
+
+
+class AdmitsADelegate(_N):
+    def _person(self, who):
+        if who.kind == "delegate":
+            return None
+        super()._person(who)
+
+
+class ValidatesBeforeTheIdentityOfADelegate(_N):
+    def neighbours(self, initiator, **kw):
+        if initiator.kind == "delegate":
+            self._validate(kw["of_identity"], kw["relationship"], kw["direction"], kw["label"],
+                           kw.get("order_by"), kw.get("offset", 0), kw.get("fields", ()))
+        return super().neighbours(initiator, **kw)
+
+
+class ValidatesBeforeTheIdentityOfAService(_N):
+    def neighbours(self, initiator, **kw):
+        if initiator.kind == "service":
+            self._validate(kw["of_identity"], kw["relationship"], kw["direction"], kw["label"],
+                           kw.get("order_by"), kw.get("offset", 0), kw.get("fields", ()))
+        return super().neighbours(initiator, **kw)
+
+
+class GatesOnlyInward(_Dirs):
+    def _gate(self, who, found):
+        return found if self._dir == "out" else super()._gate(who, found)
+
+
+class DoesNotRecordAnOutwardNeighbour(_Dirs):
+    def _gate(self, who, found):
+        if self._dir == "out":
+            return [u for u in found if self._may_read(who, u)]
+        return super()._gate(who, found)
+
+
 DEFECTS = [
     (IgnoresDirection, r"direction: 'in' returned an entity that start points to"),
     (IgnoresRelationship, r"relationship: a neighbour by 'MENTIONS' was returned"),
@@ -540,6 +753,39 @@ DEFECTS = [
     (PutsADeniedCountInDetail, r"C2: an answered neighbours read carries detail"),
     (DoesNotRecordAGatedOutNeighbour, r"C2: one hidden neighbour was gated out"),
     (ForgetsToValidateTheOrderProperty, r"validation: an order_by that is not declared"),
+    (EchoesTheWrongCap, r"caps: the page says its cap is 3"),
+    (EchoesTheWrongOffset, r"offset: asked for offset 0, the page says it starts at 1"),
+    (IgnoresTheLabel, r"label: an entity of label 'Other' was returned"),
+    (OutMissesOneNeighbour, r"direction: 'out' from start must return the entities it points to"),
+    (OutComesOutOfUriOrder, r"direction: 'out' from start must return the entities it points to"),
+    (InComesOutOfUriOrder, r"order: without order_by the neighbours come by uri ascending"),
+    (NeighbourRecordNamesTheWrongSubject, r"C2: one hidden neighbour was gated out"),
+    (NeighbourRecordNamesTheWrongOperation, r"C2: one hidden neighbour was gated out"),
+    (StartRecordNamesTheWrongSubject, r"C2: a gated-out start must be one redaction record"),
+    (StartRecordNamesTheWrongOperation, r"C2: a gated-out start must be one redaction record"),
+    (AGatedOutStartCarriesADetail, r"C1: a gated-out start answered .*withheld"),
+    (AGatedOutStartWritesNoRecord, r"C2: a gated-out start must be one redaction record"),
+    (IgnoresDescendingFalse, r"order: by 'rank' ascending"),
+    (AcceptsABlankOfIdentity, r"validation: a blank of_identity was accepted"),
+    (AcceptsAnEmptyOfIdentity, r"validation: an empty of_identity was accepted"),
+    (AcceptsABlankRelationship, r"validation: a blank relationship was accepted"),
+    (AcceptsABlankLabel, r"validation: a blank label was accepted"),
+    (AcceptsAnUnknownDirection, r"validation: an unknown direction was accepted"),
+    (AcceptsADirectionInCapitals, r"validation: a direction in capitals was accepted"),
+    (AcceptsABoolOffset, r"validation: a bool offset was accepted"),
+    (AcceptsAFloatOffset, r"validation: a float offset was accepted"),
+    (AcceptsAStringOffset, r"validation: a string offset was accepted"),
+    (RaisesTypeErrorForAStringOffset, r"validation: a string offset was accepted.*TypeError"),
+    (OrderMessageNamesNeither, r"validation: the message must name the property 'secret' and the label"),
+    (OrderMessageNamesOnlyTheProperty, r"validation: the message must name the property 'secret' and the label"),
+    (OrderMessageNamesOnlyTheLabel, r"validation: the message must name the property 'secret' and the label"),
+    (ServiceRefusalDoesNotNameTheOperation, r"C3: the refusal of a service must name the operation"),
+    (DelegateRefusalDoesNotNameTheOperation, r"C3: the refusal of a delegate must name the operation"),
+    (AdmitsADelegate, r"C3: a delegate identity was served"),
+    (ValidatesBeforeTheIdentityOfADelegate, r"C3: a delegate with a blank of_identity must be refused"),
+    (ValidatesBeforeTheIdentityOfAService, r"C3: a service with a blank of_identity must be refused"),
+    (GatesOnlyInward, r"C1: reader's 'out' neighbours hold hidden_out_uri"),
+    (DoesNotRecordAnOutwardNeighbour, r"C2: one hidden 'out' neighbour was gated out"),
 ]
 
 
