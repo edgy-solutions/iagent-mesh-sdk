@@ -75,6 +75,8 @@ def _build(row: dict) -> MeshResult:
         rows = (NeighbourCheck(uri="u", has_neighbour=False),)
     elif row["rows"].startswith("exactly one ``ExplorePage``"):
         rows = (ExplorePage(items=(EntityIdentity(uri="u", label="L"),), cap=1, cut_short_by=0),)
+    elif row["rows"].startswith("one row per distinct name"):
+        rows = ({"name": "n", "uris": []},)
     elif row["rows"].startswith("exactly one row, an ``int``"):
         rows = (0,)
     else:
@@ -137,7 +139,7 @@ def test_the_reads_were_found():
     """POSITIVE CONTROL: an empty scan would make every arm below pass over nothing."""
     assert len(READS) > 15, sorted(READS)
     assert set(TABLED) == {
-        "MeshGraph.store_answers", "MeshVectors.store_answers",
+        "MeshGraph.store_answers", "MeshVectors.store_answers", "MeshGraph.classes_named",
         "MeshVectors.fields", "MeshVectors.collection_present",
         "MeshCatalogue.resolve_instance", "MeshCatalogue.lineage_edges",
         "MeshCatalogue.lineage_by_platform", "MeshCatalogue.search", "MeshCatalogue.tools_for",
@@ -165,7 +167,7 @@ def test_the_doc_and_the_docstrings_promise_the_same_outcomes():
         return [(r["outcome"].strip("`"), r["when"], r["rows"] == "none", r["detail"]) for r in rows]
 
     doc = [shape(t) for t in _tables(_DOC.read_text(encoding="utf-8"))]
-    assert len(doc) == 15
+    assert len(doc) == 16
     for name, rows in TABLED.items():
         assert shape(rows) in doc, f"{name}: docs/interfaces.md does not carry this table"
 
