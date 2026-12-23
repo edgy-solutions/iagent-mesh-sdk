@@ -22,7 +22,7 @@ from iagent_mesh import (
     check_mesh_graph_classes_named_contract,
 )
 from iagent_mesh.interfaces import EdgeIdentity, EdgeIdentityFilter
-from iagent_mesh.interfaces import ServiceIdentityRefused
+from iagent_mesh.interfaces import DelegateIdentityRefused, ServiceIdentityRefused
 from iagent_mesh.write_results import MeshWriteResult
 
 CLASSES = {
@@ -55,6 +55,8 @@ FIXTURE = ClassesNamedFixture(
     lookalike_uri="http://ex.org/ns/xtax#Rate",
     iri_name="http://elsewhere.example/other/cost#Unit",
     iri_tail_class_uri="http://ex.org/ns/cost#Unit",
+    bare_local="Unit",
+    blank_side_name=":Unit",
     absent_name="nope:Nothing",
 )
 
@@ -70,39 +72,67 @@ class _Graph:
     first_match_only = False
     row_for_unmatched = True
     dedupe = True
-    reject_bad_names = True
+    bare_by_suffix = False
+    blank_side_by_suffix = False
+    instance_fallback_for_curies = False  # an instance answers a CURIE no class matches
+    instance_exact = frozenset()  # instance uris that match by equality
+    reverse_uris = False
+    sort_rows_by_name = False
+    uris_as_tuple = False
+    uris_with_a_non_str = False
 
     def _gate(self, initiator):
         initiator.require_person_or_service("graph.classes_named")
+
+    def _validate(self, names):
+        if not names or isinstance(names, (str, bytes)):
+            raise ValueError("names must be a non-empty sequence of str")
+        if any(not isinstance(n, str) for n in names):
+            raise ValueError("every name must be a str")
+        if any(n == "" for n in names):
+            raise ValueError("an empty name")
+        if any(not n.strip() for n in names):
+            raise ValueError("a blank name")
+        return list(names)
 
     def _matches(self, name):
         pool = set(CLASSES) if self.restrict_to_classes else set(CLASSES) | INSTANCES
         if not self.find_unlabelled:
             pool = {u for u in pool if CLASSES.get(u, "x") is not None}
         if "://" in name:
-            hit = {u for u in pool if u == name}
+            hit = {u for u in pool if u == name} | (set(self.instance_exact) & {name})
             if self.suffix_match_iris:
                 tail = name.rsplit("/", 1)[-1]
                 hit |= {u for u in pool if u.endswith("/" + tail)}
-            return sorted(hit)
+            return self._order(hit)
         prefix, sep, local = name.partition(":")
-        hit = {u for u in pool if u == name}
+        hit = {u for u in pool if u == name} | (set(self.instance_exact) & {name})
         if sep and prefix.strip() and local.strip():
             tail = ("/" if self.anchored else "") + prefix + "#" + local
             hit |= {u for u in pool if u.endswith(tail)}
-        out = sorted(hit)
-        return out[:1] if self.first_match_only else out
+            if self.instance_fallback_for_curies and not (hit & set(CLASSES)):
+                hit |= {u for u in INSTANCES if u.endswith("/" + prefix + "#" + local)}
+        elif self.bare_by_suffix and not sep:
+            hit |= {u for u in pool if u.endswith("#" + name)}
+        elif self.blank_side_by_suffix and sep and local.strip():
+            hit |= {u for u in pool if u.endswith("#" + local)}
+        return self._order(hit)
+
+    def _order(self, hit):
+        out = sorted(hit, reverse=self.reverse_uris)
+        out = out[:1] if self.first_match_only else out
+        if self.uris_as_tuple:
+            return tuple(out)
+        if self.uris_with_a_non_str:
+            return [*out, 7]
+        return out
 
     def classes_named(self, initiator, names):
         self._gate(initiator)
-        if self.reject_bad_names:
-            if not names or isinstance(names, (str, bytes)):
-                raise ValueError("names must be a non-empty sequence of str")
-            if any(not isinstance(n, str) or not n.strip() for n in names):
-                raise ValueError("every name must be a non-blank str")
-        elif not names:
-            return MeshResult.empty()
+        names = self._validate(names)
         seq = list(dict.fromkeys(names)) if self.dedupe else list(names)
+        if self.sort_rows_by_name:
+            seq = sorted(seq)
         rows = [{"name": n, "uris": self._matches(n)} for n in seq]
         if not self.row_for_unmatched:
             rows = [r for r in rows if r["uris"]]
@@ -128,6 +158,10 @@ def _defect(**switches):
     return type("Defect", (_Graph,), switches)()
 
 
+_SHADOWED_INST = FIXTURE.shadowed_instance_uri
+_ONLY_INST = FIXTURE.instance_only_uri
+
+
 @pytest.mark.parametrize(
     "switches,why",
     [
@@ -139,14 +173,90 @@ def _defect(**switches):
         ({"first_match_only": True}, "ambiguous"),
         ({"row_for_unmatched": False}, "missing row"),
         ({"dedupe": False}, "duplicate row"),
-        ({"reject_bad_names": False}, "validation: an empty names"),
+        ({"bare_by_suffix": True}, "bare local"),
+        ({"blank_side_by_suffix": True}, "blank side"),
+        ({"reverse_uris": True}, "unsorted"),
+        ({"sort_rows_by_name": True}, "row order"),
+        ({"uris_as_tuple": True}, "rows: 'uris' must be a list of str"),
+        ({"uris_with_a_non_str": True}, "rows: 'uris' must be a list of str"),
+        # H18: a CURIE only an instance ends in
+        ({"instance_fallback_for_curies": True}, "instance only"),
+        # H19, H20: an instance's own uri, by equality
+        ({"instance_exact": frozenset({_SHADOWED_INST})}, r"instance exact \(shadowed\)"),
+        ({"instance_exact": frozenset({_ONLY_INST})}, r"instance exact \(instance only\)"),
     ],
     ids=["no-class-restriction", "unanchored", "iri-suffix", "drops-unlabelled",
-         "first-match-only", "omits-unmatched-row", "duplicate-row", "accepts-empty-names"],
+         "first-match-only", "omits-unmatched-row", "duplicate-row", "bare-local-by-suffix",
+         "blank-side-by-suffix", "unsorted-uris", "rows-sorted-by-name", "uris-a-tuple",
+         "uris-a-non-str", "instance-by-curie-fallback", "instance-equal-shadowed",
+         "instance-equal-instance-only"],
 )
 def test_each_planted_defect_fails_the_arm(switches, why):
     with pytest.raises(ConformanceFailure, match=f"graph.classes_named: {why}"):
         _arm(_defect(**switches))
+
+
+def _skipping(case, replacement):
+    """A store whose validation lets one case through, as ``replacement`` says."""
+    def _validate(self, names):
+        out = replacement(self, names)
+        return out if out is not None else _Graph._validate(self, names)
+    return type("Skips_" + case, (_Graph,), {"_validate": _validate})()
+
+
+_VALIDATION_DEFECTS = {
+    "an empty names": lambda self, n: [] if not n and not isinstance(n, (str, bytes)) else None,
+    "a bare str as names": lambda self, n: [n] if isinstance(n, str) else None,
+    "bytes as names": lambda self, n: [n.decode()] if isinstance(n, bytes) else None,
+    "a non-str entry": lambda self, n: (
+        [str(x) for x in n] if not isinstance(n, (str, bytes)) and n
+        and any(not isinstance(x, str) for x in n) else None),
+    "a blank entry": lambda self, n: (
+        [x for x in n] if not isinstance(n, (str, bytes)) and n
+        and any(isinstance(x, str) and x and not x.strip() for x in n) else None),
+    "an empty-string entry": lambda self, n: (
+        list(n) if not isinstance(n, (str, bytes)) and n == [""] else None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_VALIDATION_DEFECTS))
+def test_each_validation_row_has_a_defect_that_skips_it(case):
+    # `_skipping` returns the names unvalidated for exactly one row; the arm must name that row
+    with pytest.raises(ConformanceFailure, match=f"graph.classes_named: validation: {case} must raise"):
+        _arm(_skipping(case, _VALIDATION_DEFECTS[case]))
+
+
+def test_a_validation_that_raises_type_error_is_caught():
+    class G(_Graph):
+        def _validate(self, names):
+            if any(not isinstance(n, str) for n in names if not isinstance(names, (str, bytes))):
+                raise TypeError("entries must be str")
+            return super()._validate(names)
+
+    with pytest.raises(ConformanceFailure,
+                       match="graph.classes_named: validation: a non-str entry raised TypeError"):
+        _arm(G())
+
+
+def test_a_read_that_validates_before_the_identity_check_is_caught():
+    class ValidatesBeforeIdentity(_Graph):
+        def classes_named(self, initiator, names):
+            names = self._validate(names)
+            return super().classes_named(initiator, names)
+
+    with pytest.raises(ConformanceFailure, match="graph.classes_named: identity order"):
+        _arm(ValidatesBeforeIdentity())
+
+
+def test_a_read_that_refuses_a_person_is_caught():
+    class G(_Graph):
+        def _gate(self, initiator):
+            if initiator.kind == "person":
+                raise DelegateIdentityRefused("no people here")
+            initiator.require_person_or_service("graph.classes_named")
+
+    with pytest.raises(ConformanceFailure, match="graph.classes_named: identity: refused a PERSON"):
+        _arm(G())
 
 
 def test_a_read_that_refuses_a_service_is_caught():
@@ -226,6 +336,12 @@ def test_the_fixture_is_frozen():
         {"instance_only_uri": "http://ex.org/data/other#Widget"},  # does not end the CURIE
         {"ambiguous_uris": ("http://ex.org/a/geo#Region",) * 2},
         {"unique_curie": "http://ex.org/cost#Unit"},  # an IRI, not a CURIE
+        # H35: the tail of iri_name is no class's /prefix#Local, so the row would test nothing
+        {"iri_name": "http://elsewhere.example/other/cost#Other"},
+        {"bare_local": "Other"},
+        {"bare_local": "cost:Unit"},
+        {"blank_side_name": "x:Unit"},
+        {"blank_side_name": ":Other"},
     ],
 )
 def test_the_fixture_refuses_values_that_cannot_discriminate(over):

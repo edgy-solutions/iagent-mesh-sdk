@@ -341,6 +341,9 @@ class ClassesNamedFixture(BaseModel):
       prefix's letters).
     - ``iri_name``: contains ``"://"``, equals no class, and its tail is some class's
       ``/prefix#Local``.
+    - ``bare_local``: a name with no colon whose text is the local part of ``unique_curie``, so a
+      class ends in ``#<bare_local>``; and ``blank_side_name``: ``":<Local>"`` with a blank prefix,
+      same local part. Each matches by equality only, so each returns no class.
     - ``absent_name``: names nothing.
 
     Frozen. The model refuses a set of values that could not tell a defect from a correct read.
@@ -363,6 +366,8 @@ class ClassesNamedFixture(BaseModel):
     lookalike_uri: str
     iri_name: str
     iri_tail_class_uri: str
+    bare_local: str
+    blank_side_name: str
     absent_name: str
 
     @staticmethod
@@ -398,6 +403,12 @@ class ClassesNamedFixture(BaseModel):
             raise ValueError("lookalike_uri must end in 'x<prefix>#<Local>' and not '/<prefix>#<Local>'")
         if "://" not in self.iri_name:
             raise ValueError("iri_name must contain '://'")
+        _, ulocal = self._split(self.unique_curie)
+        if ":" in self.bare_local or self.bare_local != ulocal:
+            raise ValueError("bare_local must have no colon and be unique_curie's local part")
+        bp, bl = self._split(self.blank_side_name)
+        if ":" not in self.blank_side_name or bp.strip() or bl != ulocal:
+            raise ValueError("blank_side_name must be ':<Local>' with unique_curie's local part")
         tail = self.iri_tail_class_uri.rsplit("/", 1)[-1]
         if "#" not in tail or not self.iri_name.endswith(f"/{tail}") or (
             self.iri_name == self.iri_tail_class_uri
@@ -442,9 +453,9 @@ def check_mesh_graph_classes_named_contract(*, graph: Any, fixture: ClassesNamed
     def ask(names: Sequence[str], who: Initiator = service) -> dict[str, list[str]]:
         try:
             out = graph.classes_named(who, names)
-        except ServiceIdentityRefused:
-            _fail(op, "identity: refused a SERVICE. classes_named is a schema read admitted for "
-                      "a service (2026-12-22)")
+        except (ServiceIdentityRefused, DelegateIdentityRefused):
+            _fail(op, f"identity: refused a {who.kind.upper()}. classes_named is a schema read "
+                      f"admitted for a person and for a service (2026-12-22)")
         if not isinstance(out, MeshResult):
             _fail(op, f"returned {type(out).__name__}, not MeshResult")
         if out.outcome != "answered":
@@ -490,6 +501,9 @@ def check_mesh_graph_classes_named_contract(*, graph: Any, fixture: ClassesNamed
     expect(f.iri_name, [], "iri suffix: a name with '://' matched by suffix; it matches by "
                            "equality only")
     # c. a CURIE matching two classes, sorted
+    got = ask([f.ambiguous_curie])[f.ambiguous_curie]
+    if sorted(got) == sorted(f.ambiguous_uris) and got != sorted(f.ambiguous_uris):
+        _fail(op, f"unsorted: {f.ambiguous_curie!r} returned {got!r}; 'uris' is sorted")
     expect(f.ambiguous_curie, sorted(f.ambiguous_uris),
            "ambiguous: a CURIE matching two classes returns both, sorted")
     # d. saf's control: only a class is ever a candidate
@@ -499,9 +513,9 @@ def check_mesh_graph_classes_named_contract(*, graph: Any, fixture: ClassesNamed
     expect(f.instance_only_curie, [],
            "instance only: a CURIE that only an instance ends in must return no class")
     expect(f.shadowed_instance_uri, [],
-           "instance exact: an instance's own uri must return no class")
+           "instance exact (shadowed): an instance's own uri must return no class")
     expect(f.instance_only_uri, [],
-           "instance exact: an instance's own uri must return no class")
+           "instance exact (instance only): an instance's own uri must return no class")
     # e. an unlabelled class
     expect(f.unlabelled_class_uri, [f.unlabelled_class_uri],
            "unlabelled: a class with no label is still found")
@@ -509,12 +523,22 @@ def check_mesh_graph_classes_named_contract(*, graph: Any, fixture: ClassesNamed
     expect(f.lookalike_curie, [],
            "unanchored suffix: the CURIE matched a namespace that merely ends in the prefix's "
            "letters")
+    # a name with no colon, or a blank side, matches by equality only
+    expect(f.bare_local, [],
+           "bare local: a name with no colon matched by suffix; it matches by equality only")
+    expect(f.blank_side_name, [],
+           "blank side: a name with a blank side of the colon matched by suffix; it matches by "
+           "equality only")
     # i. validation, after the identity check, before any read
     for what, bad in _VALIDATION_CASES:
         try:
             graph.classes_named(service, bad)
         except ValueError:
             pass
+        except (ServiceIdentityRefused, DelegateIdentityRefused):
+            _fail(op, f"identity: refused a service while validating {what}")
+        except Exception as e:  # noqa: BLE001 - the type is the thing under test
+            _fail(op, f"validation: {what} raised {type(e).__name__}, and must raise ValueError")
         else:
             _fail(op, f"validation: {what} must raise ValueError, and it did not")
     # j. identities
@@ -529,6 +553,20 @@ def check_mesh_graph_classes_named_contract(*, graph: Any, fixture: ClassesNamed
     else:
         _fail(op, "identity: admitted a DELEGATE. A schema read admits a person or a service "
                   "and refuses a delegate")
+    # validation comes AFTER the identity check: a delegate with bad names is refused as a
+    # delegate, not told its names are bad
+    try:
+        graph.classes_named(delegate, [])
+    except DelegateIdentityRefused:
+        pass
+    except ValueError:
+        _fail(op, "identity order: validated the names before the identity check; a delegate "
+                  "with bad names must be refused as a delegate")
+    except ServiceIdentityRefused:
+        _fail(op, "identity: refused a delegate with ServiceIdentityRefused, which names the "
+                  "wrong condition")
+    else:
+        _fail(op, "identity: admitted a DELEGATE that sent bad names")
 
 
 # ── the write-half offline arm, ruled 2026-09-27 ────────────────────────────────────────────
