@@ -151,7 +151,7 @@ Why a service may make them: the answer does not depend on who asks. They read
 service-identity callers fill process-wide caches that every caller shares, so a
 person argument there would be decorative. **Every other read stays person-only**
 (`data_assets_for`, `edge`, `path`, `operable_subjects`, `verbs_for`,
-`is_safety_critical`, and every read on the other interfaces), and writes stay
+`is_safety_critical`, `class_edges`, and every read on the other interfaces), and writes stay
 `require_person_or_delegate`.
 
 ---
@@ -275,6 +275,7 @@ would mint a surface whose only caller does not exist.
 | `ancestors_batch(initiator, iris, *, max_hops)` † | The `subClassOf` chain for many IRIs in one read. Rows `{"iri", "chain"}`; a non-class IRI yields no row; empty `iris` is a `ValueError`. Added 2026-12-18 |
 | `not_offered(initiator)` † | Verb IRIs registered with `offered = false`, rows `{"verb_iri"}`. `empty` means nothing is withheld; `failed`/`unreachable` means unread and the caller offers everything. Added 2026-12-18 |
 | `labels_for(initiator, uris)` † | Labels of `OntologyClass` nodes, rows `{"uri", "label"}`; a non-class URI or an unlabelled class yields no row; empty `uris` is a `ValueError`. Added 2026-12-18 |
+| `class_edges(initiator, uris, *, ancestors_of=None, max_hops=8)` | The class map's nodes and edges in one read. **Person only**, not a service read. Rows tagged `kind`: `node` and `edge`; see the subsection below |
 | `is_safety_critical(initiator, *, mpn, domain)` | Is this part number safety-critical in this domain? Added 0.9.13, TYPE-ONLY — no implementation, no producer wired |
 | `store_answers()` | Does the store itself answer right now? No `initiator` — a liveness probe of the infrastructure, not a read on anyone's behalf. `answered` with one acknowledgement row, or `unreachable`. Added 0.9.30, corrected 0.9.31 |
 | `close()` | Best-effort shutdown of whatever connection this instance holds. No `initiator`, returns `None` — a lifecycle action, not a read. Added 0.9.30 |
@@ -305,6 +306,34 @@ Two dispositions worth knowing as a caller:
 - **`ancestors` refuses rather than degrading.** A failed ancestor walk silently
   narrows verb compatibility, and a degraded answer there is indistinguishable
   from a considered one.
+
+#### `class_edges` — the class map in one read
+
+Person only (`initiator.require_person("graph.class_edges")`). It is **not** in `MESH_GRAPH_SERVICE_READS`;
+widening that list of seven needs a ruling. Rows are dicts, each with a `kind`:
+
+- `{"kind": "node", "uri", "labels"}` for every `OntologyClass` among `uris`, for `ancestors_of` if it is
+  a class, and for every class the ancestor walk reaches. A class with no edges still gets one. `labels`
+  are the store labels, sorted.
+- `{"kind": "edge", "source", "target", "relationship"}` for every edge between a class in `uris` and an
+  `OntologyClass` neighbour, in either direction and of any type, and for every `subClassOf` edge on every
+  path of the walk from `ancestors_of` up to `max_hops` (1 to 8). A class with two parents keeps both.
+
+A neighbour outside `uris` gets no node row, only a uri in an edge row. Node rows come first, sorted by uri,
+then edge rows, sorted by (source, target, relationship), with no duplicates. A non-class uri is never
+echoed, and an edge to a non-class neighbour is not returned. The read applies no per-class view gate; a
+caller that shows the rows to a person applies its own. It never cuts: there is no row limit. Empty `uris`,
+a bare `str`, a blank entry, a blank `ancestors_of` or a bad `max_hops` is a `ValueError` before any read.
+Conformance: `check_mesh_graph_class_edges_contract` with a `ClassEdgesFixture`.
+
+It refuses rather than degrading, as `ancestors` does:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | at least one row was found | one or more, node rows then edge rows | none |
+| `empty` | asked, and nothing in uris or ancestors_of is a class | none | none |
+| `failed` | the read was asked and raised | none | required |
+| `unreachable` | the store did not answer | none | required |
 
 #### Worked examples (surveyed 2026-10-07): none exist yet — stated honestly rather than omitted
 
