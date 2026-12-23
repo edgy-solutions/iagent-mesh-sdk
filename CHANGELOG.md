@@ -11,7 +11,8 @@ version field — it stays at the value it forked from until a release ceremony 
 ### Added
 - `MeshGraphRouteReads.neighbours` reads one hop in either direction (`direction="out"` or `"in"`, no default), paged by offset, with a total, and the page model `CountedPage(items, cap, offset, total)`. A start that passes the gate always answers `answered` with one `CountedPage`, even an empty one, so "none for you" is told apart from "absent or gated out" (`empty`) in one call. Both ends are gated, a gated-out neighbour is audited and never counted, and `MeshGraphExplore.traverse` is unchanged. `graph.route.neighbours` joins `ROUTE_READ_OPERATIONS`.
 - `check_graph_route_reads_neighbours_contract` and `NeighboursFixture` test it, apart from `RouteReadsFixture`, so existing fixtures keep passing.
-- `MeshGraphRouteReads` is a draft that no engine builds, and it now has a fourth method: an implementation without `neighbours` no longer passes `isinstance(x, MeshGraphRouteReads)`.
+- `MeshGraphRouteReads` is a draft that no engine builds, and it now has a fourth method: an implementation without `neighbours`, or without the new `FIELD_PROPERTIES` declaration, no longer passes `isinstance(x, MeshGraphRouteReads)`.
+- `neighbours` takes `fields`, naming declared properties (`FIELD_PROPERTIES`, per label) to return with each neighbour as `EntityFields(uri, label, fields)`, in the same read as the page and its total. `CountedPage` items are all identities or all `EntityFields`.
 
 ## 0.9.34 — released 2026-12-22
 

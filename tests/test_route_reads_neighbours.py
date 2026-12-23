@@ -27,6 +27,7 @@ from iagent_mesh.conformance import (
 from iagent_mesh.interfaces import (
     ROUTE_READ_OPERATIONS,
     CountedPage,
+    EntityFields,
     EntityIdentity,
     Initiator,
     MeshGraphExplore,
@@ -56,7 +57,8 @@ CH = "urn:n:0hidden"  # hidden, and sorts before every readable crowd member
 
 ENTITIES = {
     S: (PART, {}), OH: (PART, {}), HS: (PART, {}), CS: (PART, {}),
-    **{u: (PART, {}) for u in (A, B, C, HIN, X, Y, OR1, OR2, HH, P1)},
+    **{u: (PART, {}) for u in (B, HIN, X, Y, OR1, OR2, HH, P1)},
+    A: (PART, {"mpn": "MPN-A", "secret": "s"}), C: (PART, {"mpn": "MPN-C"}),
     **{u: (OTHER, {}) for u in (OL1, OL2)},
     # ranks: a tie (c1, c3), a missing value (c4)
     CROWD[0]: (PART, {"rank": 3}), CROWD[1]: (PART, {"rank": 1}), CROWD[2]: (PART, {"rank": 3}),
@@ -84,6 +86,7 @@ def _fixture(**over) -> NeighboursFixture:
         crowd_order_desc=(CROWD[0], CROWD[2], CROWD[4], CROWD[1], CROWD[3]),
         crowd_order_asc=(CROWD[1], CROWD[4], CROWD[0], CROWD[2], CROWD[3]),
         undeclared_property="secret",
+        field_property="mpn", field_value="MPN-A", with_field_uri=A, without_field_uri=B,
     )
     args.update(over)
     return NeighboursFixture(**args)
@@ -96,6 +99,7 @@ class _N:
     RESULT_CAP = CAP
     MATCH_PROPERTIES = {PART: ("key",)}
     ORDER_PROPERTIES = {PART: ("rank",), OTHER: ()}
+    FIELD_PROPERTIES = {PART: ("mpn",), OTHER: ()}
     CLOSURE_DEPTHS = {REL: 1}
 
     def __init__(self) -> None:
@@ -110,7 +114,7 @@ class _N:
     def _record(self, who: Initiator, n: int) -> None:
         self.audit.append(RedactionRecord(subject=who.subject, operation=OP, redacted_count=n))
 
-    def _validate(self, of_identity, relationship, direction, label, order_by, offset) -> None:
+    def _validate(self, of_identity, relationship, direction, label, order_by, offset, fields=()) -> None:
         for name, v in (("of_identity", of_identity), ("relationship", relationship),
                         ("label", label)):
             if not isinstance(v, str) or not v.strip():
@@ -121,6 +125,19 @@ class _N:
             raise ValueError(f"{order_by!r} is not a property of {label!r} that neighbours may order by")
         if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
             raise ValueError(f"offset must be a non-negative int, got {offset!r}")
+        self._validate_fields(label, fields)
+
+    def _validate_fields(self, label, fields) -> None:
+        if isinstance(fields, str):
+            raise ValueError("fields must be a sequence of names, not a str")
+        for name in fields:
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("a field must not be blank")
+        if len(set(fields)) != len(fields):
+            raise ValueError("a field was named twice")
+        for name in fields:
+            if name not in self.FIELD_PROPERTIES.get(label, ()):
+                raise ValueError(f"{name!r} is not a property of {label!r} that neighbours may return")
 
     def _found(self, start, relationship, direction, label) -> list[str]:
         rels = [relationship]
@@ -158,15 +175,20 @@ class _N:
     def _build(self, items, offset, total) -> CountedPage:
         return CountedPage(items=items, cap=self.RESULT_CAP, offset=offset, total=total)
 
-    def _answer(self, found, passed, ordered, offset) -> MeshResult:
-        items = tuple(EntityIdentity(uri=u, label=ENTITIES[u][0])
-                      for u in ordered[offset: offset + self.RESULT_CAP])
+    def _item(self, u, fields):
+        if not fields:
+            return EntityIdentity(uri=u, label=ENTITIES[u][0])
+        return EntityFields(uri=u, label=ENTITIES[u][0],
+                            fields={k: ENTITIES[u][1].get(k) for k in fields})
+
+    def _answer(self, found, passed, ordered, offset, fields=()) -> MeshResult:
+        items = tuple(self._item(u, fields) for u in ordered[offset: offset + self.RESULT_CAP])
         return MeshResult.answered([self._build(items, offset, len(ordered))])
 
     def neighbours(self, initiator, *, of_identity, relationship, direction, label,
-                   order_by=None, descending=False, offset=0):
+                   order_by=None, descending=False, offset=0, fields=()):
         self._person(initiator)
-        self._validate(of_identity, relationship, direction, label, order_by, offset)
+        self._validate(of_identity, relationship, direction, label, order_by, offset, fields)
         if of_identity not in ENTITIES:
             return MeshResult.empty()
         if not self._may_read(initiator, of_identity):
@@ -174,7 +196,7 @@ class _N:
         found = self._unique(self._found(of_identity, relationship, direction, label))
         passed = self._gate(initiator, found)
         ordered = self._order(passed, order_by, descending)
-        return self._answer(found, passed, ordered, offset)
+        return self._answer(found, passed, ordered, offset, fields)
 
 
 def _run(reads, fixture: Optional[NeighboursFixture] = None) -> None:
@@ -200,6 +222,7 @@ def test_the_reference_is_a_MeshGraphRouteReads_and_a_store_without_neighbours_i
         RESULT_CAP = 2
         MATCH_PROPERTIES = {}
         ORDER_PROPERTIES = {}
+        FIELD_PROPERTIES = {}
         CLOSURE_DEPTHS = {}
 
         def find(self): ...
@@ -218,7 +241,7 @@ def test_the_reference_is_a_MeshGraphRouteReads_and_a_store_without_neighbours_i
 def test_the_signature_has_no_cursor_and_no_default_direction():
     params = inspect.signature(MeshGraphRouteReads.neighbours).parameters
     assert set(params) == {"self", "initiator", "of_identity", "relationship", "direction",
-                           "label", "order_by", "descending", "offset"}
+                           "label", "order_by", "descending", "offset", "fields"}
     assert params["direction"].default is inspect.Parameter.empty
 
 
@@ -313,14 +336,14 @@ class DuplicatesATwoEdgeNeighbour(_N):
     def _unique(self, found):
         return found
 
-    def _answer(self, found, passed, ordered, offset):  # total stays the count of distinct ones
+    def _answer(self, found, passed, ordered, offset, fields=()):  # total stays the count of distinct ones
         items = tuple(EntityIdentity(uri=u, label=ENTITIES[u][0])
                       for u in ordered[offset: offset + self.RESULT_CAP])
         return MeshResult.answered([_lying(items, offset, len(ordered))])
 
 
 class CountsAGatedOutNeighbourInTotal(_N):
-    def _answer(self, found, passed, ordered, offset):
+    def _answer(self, found, passed, ordered, offset, fields=()):
         items = tuple(EntityIdentity(uri=u, label=ENTITIES[u][0])
                       for u in ordered[offset: offset + self.RESULT_CAP])
         return MeshResult.answered([_lying(items, offset, len(found))])
@@ -328,9 +351,9 @@ class CountsAGatedOutNeighbourInTotal(_N):
 
 class GatesAfterTheOffset(_N):
     def neighbours(self, initiator, *, of_identity, relationship, direction, label,
-                   order_by=None, descending=False, offset=0):
+                   order_by=None, descending=False, offset=0, fields=()):
         self._person(initiator)
-        self._validate(of_identity, relationship, direction, label, order_by, offset)
+        self._validate(of_identity, relationship, direction, label, order_by, offset, fields)
         if of_identity not in ENTITIES:
             return MeshResult.empty()
         if not self._may_read(initiator, of_identity):
@@ -351,20 +374,20 @@ class AnswersAGatedOutStartDifferently(_N):
 
 
 class AnswersEmptyForAStartWithNoNeighbours(_N):
-    def _answer(self, found, passed, ordered, offset):
+    def _answer(self, found, passed, ordered, offset, fields=()):
         if not ordered:
             return MeshResult.empty()
-        return super()._answer(found, passed, ordered, offset)
+        return super()._answer(found, passed, ordered, offset, fields)
 
 
 class IgnoresTheOffset(_N):
-    def _answer(self, found, passed, ordered, offset):
+    def _answer(self, found, passed, ordered, offset, fields=()):
         items = tuple(EntityIdentity(uri=u, label=ENTITIES[u][0]) for u in ordered[: self.RESULT_CAP])
         return MeshResult.answered([_lying(items, offset, len(ordered))])
 
 
 class TotalCountsOnlyThePage(_N):
-    def _answer(self, found, passed, ordered, offset):
+    def _answer(self, found, passed, ordered, offset, fields=()):
         items = tuple(EntityIdentity(uri=u, label=ENTITIES[u][0])
                       for u in ordered[offset: offset + self.RESULT_CAP])
         return MeshResult.answered([_lying(items, offset, len(items))])
@@ -381,11 +404,80 @@ class WrongTieOrder(_N):
 
 
 class AcceptsANegativeOffset(_N):
-    def _validate(self, of_identity, relationship, direction, label, order_by, offset):
-        super()._validate(of_identity, relationship, direction, label, order_by, max(0, offset))
+    def _validate(self, of_identity, relationship, direction, label, order_by, offset, fields=()):
+        super()._validate(of_identity, relationship, direction, label, order_by, max(0, offset), fields)
 
     def neighbours(self, initiator, *, offset=0, **kw):
         return super().neighbours(initiator, offset=max(0, offset), **kw)
+
+
+class IdentitiesWhenFieldsAsked(_N):
+    def _item(self, u, fields):
+        return super()._item(u, ())
+
+
+class DropsTheKeyForALackingProperty(_N):
+    def _item(self, u, fields):
+        if not fields:
+            return super()._item(u, fields)
+        return EntityFields(uri=u, label=ENTITIES[u][0],
+                            fields={k: ENTITIES[u][1][k] for k in fields if k in ENTITIES[u][1]})
+
+
+class ReturnsAnUndeclaredProperty(_N):
+    def _item(self, u, fields):
+        if not fields:
+            return super()._item(u, fields)
+        return EntityFields(uri=u, label=ENTITIES[u][0],
+                            fields={**{k: ENTITIES[u][1].get(k) for k in fields},
+                                    **({"secret": ENTITIES[u][1]["secret"]}
+                                       if "secret" in ENTITIES[u][1] else {})})
+
+
+class ReordersWhenFieldsAreGiven(_N):
+    def _order(self, uris, order_by, descending):
+        r = super()._order(uris, order_by, descending)
+        return list(reversed(r)) if getattr(self, "_with_fields", False) else r
+
+    def neighbours(self, initiator, **kw):
+        self._with_fields = bool(kw.get("fields"))
+        return super().neighbours(initiator, **kw)
+
+
+class AcceptsAStrAsFields(_N):
+    def _validate_fields(self, label, fields):
+        if not isinstance(fields, str):
+            super()._validate_fields(label, fields)
+
+    def _item(self, u, fields):
+        return super()._item(u, () if isinstance(fields, str) else fields)
+
+
+class AcceptsABlankField(_N):
+    def _validate_fields(self, label, fields):
+        super()._validate_fields(label, tuple(f for f in fields if f.strip()))
+
+
+class AcceptsADuplicateField(_N):
+    def _validate_fields(self, label, fields):
+        super()._validate_fields(label, tuple(dict.fromkeys(fields)))
+
+
+class AcceptsAnUndeclaredField(_N):
+    def _validate_fields(self, label, fields):
+        if isinstance(fields, str):
+            return super()._validate_fields(label, fields)
+        super()._validate_fields(label, tuple(f for f in fields if not f.strip() or f in self.FIELD_PROPERTIES[label]))
+
+
+class LeaksAGatedOutNeighbourWhenFieldsAreGiven(_N):
+    def _gate(self, who, found):
+        passed = super()._gate(who, found)
+        return found if getattr(self, "_with_fields", False) else passed
+
+    def neighbours(self, initiator, **kw):
+        self._with_fields = bool(kw.get("fields"))
+        return super().neighbours(initiator, **kw)
 
 
 class AdmitsAService(_N):
@@ -396,8 +488,8 @@ class AdmitsAService(_N):
 
 
 class PutsADeniedCountInDetail(_N):
-    def _answer(self, found, passed, ordered, offset):
-        r = super()._answer(found, passed, ordered, offset)
+    def _answer(self, found, passed, ordered, offset, fields=()):
+        r = super()._answer(found, passed, ordered, offset, fields)
         if len(found) != len(passed):
             return MeshResult(outcome="answered", rows=r.rows,
                               detail=f"{len(found) - len(passed)} withheld")
@@ -410,8 +502,8 @@ class DoesNotRecordAGatedOutNeighbour(_N):
 
 
 class ForgetsToValidateTheOrderProperty(_N):
-    def _validate(self, of_identity, relationship, direction, label, order_by, offset):
-        super()._validate(of_identity, relationship, direction, label, None, offset)
+    def _validate(self, of_identity, relationship, direction, label, order_by, offset, fields=()):
+        super()._validate(of_identity, relationship, direction, label, None, offset, fields)
 
 
 DEFECTS = [
@@ -427,6 +519,15 @@ DEFECTS = [
     (TotalCountsOnlyThePage, r"C2: total is 2 but reader may read 3"),
     (WrongTieOrder, r"order: by 'rank' descending"),
     (AcceptsANegativeOffset, r"validation: a negative offset was accepted"),
+    (IdentitiesWhenFieldsAsked, r"F2: with fields every item must be an EntityFields"),
+    (DropsTheKeyForALackingProperty, r"F3: the fields of urn:n:b must be exactly"),
+    (ReturnsAnUndeclaredProperty, r"F3: the fields of urn:n:a must be exactly"),
+    (ReordersWhenFieldsAreGiven, r"F2: with fields the pages, their order and total"),
+    (AcceptsAStrAsFields, r"F4: a str was accepted as fields"),
+    (AcceptsABlankField, r"F4: a blank field was accepted as fields"),
+    (AcceptsADuplicateField, r"F4: a field named twice was accepted as fields"),
+    (AcceptsAnUndeclaredField, r"F4: an undeclared field was accepted as fields"),
+    (LeaksAGatedOutNeighbourWhenFieldsAreGiven, r"F5: a gated-out neighbour"),
     (AdmitsAService, r"C3: a service identity was served"),
     (PutsADeniedCountInDetail, r"C2: an answered neighbours read carries detail"),
     (DoesNotRecordAGatedOutNeighbour, r"C2: one hidden neighbour was gated out"),
@@ -438,6 +539,37 @@ DEFECTS = [
 def test_each_planted_defect_fails_the_arm_and_names_it(defect, why):
     with pytest.raises(ConformanceFailure, match=re.escape(OP) + ": .*?" + why):
         _run(defect())
+
+
+def test_CountedPage_refuses_a_mix_of_identities_and_fields():
+    mixed = (EntityIdentity(uri="a", label="L"), EntityFields(uri="b", label="L", fields={"k": 1}))
+    with pytest.raises(ValidationError, match="EntityIdentity.*EntityFields"):
+        CountedPage(items=mixed, cap=2, offset=0, total=2)
+    CountedPage(items=mixed[1:], cap=2, offset=1, total=2)
+
+
+def test_EntityFields_keeps_the_order_asked_and_none_for_a_lacking_property():
+    r = _N().neighbours(ALICE, of_identity=S, relationship=REL, direction="in", label=PART,
+                        fields=("mpn",))
+    assert [dict(i.fields) for i in r.rows[0].items] == [{"mpn": "MPN-A"}, {"mpn": None}]
+    r = _N().neighbours(ALICE, of_identity=S, relationship=REL, direction="in", label=PART)
+    assert all(type(i) is EntityIdentity for i in r.rows[0].items)
+
+
+def test_a_store_that_does_not_declare_FIELD_PROPERTIES_is_not_a_route_read():
+    class Bare:
+        MODES = ()
+        RESULT_CAP = 2
+        MATCH_PROPERTIES = {}
+        ORDER_PROPERTIES = {}
+        CLOSURE_DEPTHS = {}
+
+        def find(self): ...
+        def closure(self): ...
+        def has_neighbours(self): ...
+        def neighbours(self): ...
+
+    assert not isinstance(Bare(), MeshGraphRouteReads)
 
 
 def test_a_store_that_does_not_declare_RESULT_CAP_fails_before_anything_is_read():

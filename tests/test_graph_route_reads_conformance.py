@@ -120,6 +120,7 @@ class _R:
     RESULT_CAP = CAP
     MATCH_PROPERTIES = {ITEM: ("key", "color", "tag")}
     ORDER_PROPERTIES = {ITEM: ("rank",)}
+    FIELD_PROPERTIES = {ITEM: ()}
     CLOSURE_DEPTHS = {"DEPENDS_ON": 3}
 
     def __init__(self) -> None:
@@ -326,6 +327,7 @@ def test_an_implementation_missing_a_declaration_is_not_a_MeshGraphRouteReads():
         RESULT_CAP = 2
         MATCH_PROPERTIES = {}
         ORDER_PROPERTIES = {}
+        FIELD_PROPERTIES = {}
 
         def find(self): ...
         def closure(self): ...

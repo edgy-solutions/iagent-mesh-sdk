@@ -40,6 +40,8 @@ from .interfaces import (
     ROUTE_READ_OPERATIONS,
     ClosureStep,
     CountedPage,
+    EntityFields,
+    EntityIdentity,
     CursorRefused,
     DelegateIdentityRefused,
     ExplorePage,
@@ -3346,7 +3348,10 @@ class NeighboursFixture:
       ``crowd_order_asc`` are ``crowd_expected`` in the order that property gives, descending and
       ascending: ties by uri ascending, an entity without the property last in both. The
       fixture needs a tie and a missing value for the order check to mean anything.
-    - ``undeclared_property``: not in ``ORDER_PROPERTIES[label]``.
+    - ``undeclared_property``: not in ``ORDER_PROPERTIES[label]`` or ``FIELD_PROPERTIES[label]``.
+    - ``field_property``: declared in ``FIELD_PROPERTIES[label]``. ``with_field_uri`` and
+      ``without_field_uri`` are two of ``in_expected``: the first has ``field_property`` with the
+      value ``field_value`` (not ``None``), the second lacks it.
 
     The check refuses a fixture that cannot tell a gate from no gate, before it trusts it.
     """
@@ -3374,6 +3379,10 @@ class NeighboursFixture:
     crowd_order_desc: tuple
     crowd_order_asc: tuple
     undeclared_property: str
+    field_property: str
+    field_value: object
+    with_field_uri: str
+    without_field_uri: str
 
     def __post_init__(self) -> None:
         if self.reader.kind != "person" or self.full_reader.kind != "person":
@@ -3403,6 +3412,12 @@ def check_graph_route_reads_neighbours_contract(
                     f"more; got {cap!r}")
     if not isinstance(getattr(reads, "ORDER_PROPERTIES", None), Mapping):
         _fail(stem, "declarations: the implementation must declare ORDER_PROPERTIES, a Mapping")
+    if not isinstance(getattr(reads, "FIELD_PROPERTIES", None), Mapping):
+        _fail(stem, "declarations: the implementation must declare FIELD_PROPERTIES, a Mapping")
+    if f.field_property not in reads.FIELD_PROPERTIES.get(f.label, ()) or (
+            f.undeclared_property in reads.FIELD_PROPERTIES.get(f.label, ())):
+        _fail(op, "fixture: field_property must be declared in FIELD_PROPERTIES for the label, "
+                  "and undeclared_property must not be")
 
     def read(who: Initiator, start=None, direction="in", label=None, relationship=None, **kw):
         return reads.neighbours(
@@ -3659,6 +3674,41 @@ def check_graph_route_reads_neighbours_contract(
     if f.undeclared_property not in str(bad) or f.label not in str(bad):
         _fail(op, f"validation: the message must name the property {f.undeclared_property!r} and "
                   f"the label {f.label!r}, got {str(bad)!r}")
+
+    # ── 12. fields: the values come back with the page and the total ─────────────────────
+    fp = f.field_property
+    assert_fixture_discriminates("neighbours: field value", f.field_value, None)
+    if not {f.with_field_uri, f.without_field_uri} <= set(f.in_expected):
+        _fail(op, "fixture: with_field_uri and without_field_uri must be two of in_expected")
+    plain = walk(f.reader)
+    if any(type(i) is not EntityIdentity for p in plain for i in p.items):
+        _fail(op, "F1: without fields every item must be an EntityIdentity")
+    with_fields = walk(f.reader, fields=(fp,))
+    if any(type(i) is not EntityFields for p in with_fields for i in p.items):
+        _fail(op, "F2: with fields every item must be an EntityFields, not an identity")
+    if f.hidden_in_uri in [i.uri for p in with_fields for i in p.items]:
+        _fail(op, "F5: a gated-out neighbour's row came back with fields")
+    if [i.uri for p in with_fields for i in p.items] != [u for q in plain for u in uris(q)] or [
+            p.total for p in with_fields] != [p.total for p in plain]:
+        _fail(op, "F2: with fields the pages, their order and total must be the same as without")
+    got_fields = {i.uri: i for p in with_fields for i in p.items}
+    for uri, want in ((f.with_field_uri, {fp: f.field_value}), (f.without_field_uri, {fp: None})):
+        item = got_fields.get(uri)
+        if item is None or dict(item.fields) != want or list(item.fields) != [fp]:
+            _fail(op, f"F3: the fields of {uri} must be exactly {want!r} (a property the entity "
+                      f"lacks is None, and no undeclared property comes back), got "
+                      f"{None if item is None else dict(item.fields)!r}")
+    if any(list(i.fields) != [fp] for i in got_fields.values()):
+        _fail(op, f"F3: every item's fields must have exactly the key {fp!r}")
+    for name, bad in (("a str", "mpn"), ("a blank field", (" ",)), ("a field named twice", (fp, fp)),
+                      ("an undeclared field", (f.undeclared_property,))):
+        must_raise(f"F4: {name} was accepted as fields; neighbours must raise ValueError",
+                   lambda bad=bad: read(f.reader, fields=bad))
+    bad_field = must_raise("F4: an undeclared field was accepted; neighbours must raise ValueError",
+                           lambda: read(f.reader, fields=(f.undeclared_property,)))
+    if f.undeclared_property not in str(bad_field) or f.label not in str(bad_field):
+        _fail(op, f"F4: the message must name the field {f.undeclared_property!r} and the label "
+                  f"{f.label!r}, got {str(bad_field)!r}")
 
     # ── 11. C3: a service or a delegate is refused by raising ─────────────────────────────
     service = Initiator(subject=f"{f.full_reader.subject}-service", kind="service")

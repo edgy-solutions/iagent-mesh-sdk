@@ -1883,6 +1883,7 @@ one is not a `MeshGraphRouteReads`):
 - `MATCH_PROPERTIES`: per label, the properties `find` may match on (G1 key lookup, G2 equality).
 - `ORDER_PROPERTIES`: per label, the properties `find` may order by (G4).
 - `CLOSURE_DEPTHS`: per relationship, the most hops `closure` walks, each at least 1 (G3). The caller never passes a depth.
+- `FIELD_PROPERTIES`: per label, the properties `neighbours` may return as fields.
 
 **Cursors (G5).** A cursor is opaque and bound to the initiator and to the exact query (the
 operation and every argument other than the cursor). A caller cannot construct, alter or reuse one
@@ -1928,7 +1929,7 @@ neighbour counting only if it passes the gate:
 | ``unreachable`` | the store could not be asked | none | required |
 
 `neighbours(initiator, *, of_identity, relationship, direction, label, order_by=None,
-descending=False, offset=0)`: the entities with `label` one `relationship` hop from `of_identity`,
+descending=False, offset=0, fields=())`: the entities with `label` one `relationship` hop from `of_identity`,
 paged by offset, with a total. `direction="out"` returns the entities `of_identity` has an edge TO;
 `direction="in"` returns the entities that have an edge to `of_identity`. Each neighbour once,
 however many edges it has. `direction` has no default. The gate (C1) runs at both ends: a start
@@ -1943,13 +1944,19 @@ gated-out start is one too, as in `closure`. An offset carries no permission and
 gated when read, so two pages read at different times may overlap or skip if the graph changed.
 `ValueError` after the identity check and before any read: a blank `of_identity`, `relationship`
 or `label`, a `direction` other than `"out"`/`"in"`, an `order_by` not declared for `label`, an
-`offset` that is not an int, is a bool or is negative. `CountedPage` refuses any page that is not
-`max(0, min(cap, total - offset))` items long. **`MeshGraphExplore.traverse` is unchanged**: it
+`offset` that is not an int, is a bool or is negative, `fields` given as a `str`, a blank field, a
+field named twice, or a field not in `FIELD_PROPERTIES.get(label, ())` (the message names the field
+and the label). `CountedPage` refuses any page that is not
+`max(0, min(cap, total - offset))` items long. **Fields.** With `fields` empty each item is an `EntityIdentity`. With `fields` given each item is
+an `EntityFields(uri, label, fields)` whose `fields` has exactly those keys in that order, `None`
+for a property the neighbour lacks. The page, its order and `total` are the same either way, and
+the values come from the same read, so no second read can see a different graph (spec, not tested).
+**`MeshGraphExplore.traverse` is unchanged**: it
 stays outward only and the model-facing set stays as it is.
 
 | outcome | when | rows | detail |
 |---|---|---|---|
-| ``answered`` | the start passes the gate | exactly one ``CountedPage`` of ``EntityIdentity``, items possibly empty | none |
+| ``answered`` | the start passes the gate | exactly one ``CountedPage`` of ``EntityIdentity``, or of ``EntityFields`` when ``fields`` is given, items possibly empty | none |
 | ``empty`` | the start is absent or gated out | none | none |
 | ``failed`` | the store was asked and raised | none | required |
 | ``unreachable`` | the store could not be asked | none | required |
@@ -1968,4 +1975,6 @@ read_audit=...)`. It proves direction (both kinds of neighbour on one start and 
 that only the relationship and only the label count, that a two-edge neighbour appears once, that
 a gated-out neighbour is absent, uncounted and audited, that a gated-out start reads as an absent
 one, that a readable start with no readable neighbour answers an empty page, paging by offset with
-a total, order, validation and the refusal of a service and a delegate.
+a total, order, validation, `fields` (F1 to F5: identities without it, the same page with it, `None`
+for a lacking property, the four refusals, and no gated-out row) and the refusal of a service and a
+delegate.
