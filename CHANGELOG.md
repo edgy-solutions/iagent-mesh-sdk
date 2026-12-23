@@ -6,6 +6,13 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Added
+- `MeshGraphWriter.edge_payloads(initiator, *, identity_filter, fields)` returns the requested payload fields of each matching edge, one row per edge ordered by `(subject, verb, object, key)`, reading the writer's own writes. A field the edge lacks is absent from `payload`; an empty, blank or duplicated `fields`, or a bare `str`, is a `ValueError`; a service is refused.
+- `check_graph_writer_edge_payloads_contract`, the conformance arm for `edge_payloads`, exported from the package root.
+- `MeshGraphWriter` is `runtime_checkable`, so an implementation that lacks `edge_payloads` stops passing `isinstance(x, MeshGraphWriter)`. A consumer that moves its pin to a release with this change must add the method in that same change.
+
 ## 0.9.34 — released 2026-12-22
 
 ### Added
