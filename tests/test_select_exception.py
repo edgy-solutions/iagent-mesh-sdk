@@ -1,6 +1,7 @@
 """Tests for iagent_mesh.select_exception, on fixture packages in tmp_path."""
 import ast
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -331,6 +332,13 @@ def test_identity_rules():
         declare_select_exception("h.py", "helper", [_gated(identity=ident)])
 
 
+@pytest.mark.parametrize("ident", ["agent", "Person", " person", "delegate", "declared-delegate"])
+def test_identity_outside_the_two_is_refused(ident):
+    # Not only blank and "service": anything but exactly "person" or "declared_delegate".
+    m = _bad(_gated(identity=ident))
+    assert repr(ident) in m and "must be one of" in m
+
+
 def test_condition_rules():
     assert "condition given" in _bad(SelectSite("a.py", "f", "ungated_instance", condition="FLAG"))
     assert "condition given" in _bad(SelectSite("a.py", "f", "schema", condition="FLAG"))
@@ -377,6 +385,29 @@ def test_assert_gates_resolve():
     assert lines[0].startswith("a.py::f1: gate 'no_such_module_xyz:f' module did not import")
     assert lines[1] == "a.py::f2: gate 'iagent_mesh.select_exception:nope' attribute is missing"
     assert lines[2].endswith("target is not callable")
+
+
+def test_gate_with_a_missing_later_dotted_part_is_an_attribute_missing():
+    # The first part resolves (SelectSite exists); the second does not.
+    ex = declare_select_exception(
+        "h.py", "h", [_gated("f", gate="iagent_mesh.select_exception:SelectSite.nope")])
+    with pytest.raises(AssertionError) as e:
+        assert_gates_resolve(ex)
+    assert str(e.value).splitlines()[1:] == [
+        "a.py::f: gate 'iagent_mesh.select_exception:SelectSite.nope' attribute is missing"]
+
+
+def test_gate_module_that_raises_at_import_is_a_module_did_not_import(tmp_path, monkeypatch):
+    # A module that exists but raises something other than ImportError while importing.
+    (tmp_path / "gate_mod_raises_xyz.py").write_text("raise RuntimeError('boom at import')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "gate_mod_raises_xyz", raising=False)
+    ex = declare_select_exception("h.py", "h", [_gated("f", gate="gate_mod_raises_xyz:g")])
+    with pytest.raises(AssertionError) as e:
+        assert_gates_resolve(ex)
+    lines = str(e.value).splitlines()[1:]
+    assert lines == ["a.py::f: gate 'gate_mod_raises_xyz:g' module did not import "
+                     "(RuntimeError: boom at import)"]
 
 
 def test_assert_lists_every_finding(tmp_path):
