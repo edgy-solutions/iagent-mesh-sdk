@@ -1008,7 +1008,7 @@ constant a reader re-derives to compare against.
 
 | Protocol | Operation(s) | Notes |
 | --- | --- | --- |
-| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)` | **Amended four times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open. |
+| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `edge_payloads(initiator, *, identity_filter, fields)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)` | **Amended five times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open; `edge_payloads` joined 2026-12-22. |
 | `MeshVectorsWriter` | `write(initiator, *, collection, id, text, domains=(), vector_required=True)`; `write_with_payload(initiator, *, collection, id, text, payload, domains=(), vector_required=True)`; `relocate(initiator, *, collection, id, vector)`; `delete(initiator, *, collection, id)`; `has(initiator, *, collection, id)` | **Two methods on purpose for `write`/`relocate`.** `write` embeds `text` via the injected `Embedder`; `relocate` takes a precomputed vector for migration/backfill only. One method accepting either would make "supply your own vector" a normal-looking parameter on the everyday path. `write_with_payload` joined 2026-12-14: it stores a payload with the object, and each write replaces the whole object. `delete` joined 2026-09-30; `has` joined 2026-10-07, opening v0.9.9 scope, giving this Protocol write/has/delete parity with `MeshGraphWriter`'s trio **in shape**, not in name — see `MeshVectorsWriter`'s own docstring for why it keeps `has` rather than adopting `has_node`'s `_node` suffix: it has no node/edge distinction on the same class to disambiguate against. |
 | `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)`; `append(initiator, *, graph, iri, triples)`; `replace_properties(initiator, *, graph, iri, predicates, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. `append` and `replace_properties` joined 2026-12-18. |
 | `MeshCatalogueWriter` | `write_tool(initiator, *, urn, description="", properties={})` | Joined 2026-12-22. Upsert by URN; a second write **replaces** the description and the whole property map, never merges. Person or delegate only. |
@@ -1102,6 +1102,30 @@ no longer agreeing on identity; **two rows** means the delete reported
 trust from a reported outcome alone, now caught on the delete path. No gap
 remains disclosed here: `delete_edges` now has its own "verify the mutation
 applied" arm, the same discipline `write_edge` has above it.
+
+#### `MeshGraphWriter.edge_payloads`, joined 2026-12-22
+
+The registrar reads back the predicate edge it has just written, matching on all four identity
+fields, and needs three payload properties (`endpoint_url`, `provider`, `timeout_s`). `has_edges`
+rows carry only identity, so this is a new method, not a new argument on `has_edges`. It sits on
+the writer so it sees the writer's own writes. Person or delegate only; a service raises
+`ServiceIdentityRefused`.
+
+`edge_payloads(initiator, *, identity_filter, fields)`. `fields` must be non-empty, with no blank
+entry and no duplicate, and a bare `str` is refused: each is a `ValueError`, raised before the
+store is asked. One row per matching edge, ordered by `(subject, verb, object, key)`:
+`{"subject", "verb", "object", "key", "payload"}`. `payload` holds only the requested fields the
+edge carries, as stored. A requested field the edge lacks is absent, not `None`.
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| `answered` | one or more edges match | one or more, each a dict of `subject`, `verb`, `object`, `key` and `payload` | none |
+| `empty` | the store was asked and no edge matches | none | none |
+| `failed` | the store was asked and raised or answered with an error | none | required |
+| `unreachable` | the store could not be asked | none | required |
+
+Conformance: `check_graph_writer_edge_payloads_contract`. An implementation without the method
+stops passing `isinstance(x, MeshGraphWriter)`.
 
 #### Worked examples, the store actually in production (surveyed 2026-10-07)
 
