@@ -6,6 +6,12 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Added
+- `MeshCatalogueWriter`, a sibling Protocol to `MeshCatalogue` with one method, `write_tool(initiator, *, urn, description="", properties={})`, for the registrar to write a tool's properties to the catalogue. It upserts by URN and replaces the description and the whole property map, never merges. Person or delegate only. Exported from the package root.
+- `check_mesh_catalogue_writer_contract`, the conformance arm for `MeshCatalogueWriter`, exported from the package root.
+
 ## 0.9.34 — released 2026-12-22
 
 ### Added
