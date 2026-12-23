@@ -3333,6 +3333,12 @@ class ClassEdgesFixture:
     - ``chain`` and ``chain_max_hops``: ``chain[0]`` is a class and each next entry its one
       parent, with ``len(chain) >= chain_max_hops + 2`` so a class lies beyond the limit.
       ``chain_max_hops`` is from 1 to 8. The chain must not meet ``walk_nodes``.
+    - ``leaving_edge``: an edge that is NOT ``subclass_relationship``, from a class in
+      ``walk_nodes`` to a class on no walk and not among the classes the check passes in
+      ``uris``. A walk that follows every relationship returns it; a correct one does not.
+
+    ``subject`` must be in ``walk_nodes``. "Never cuts" cannot be shown by one fixture; the check
+    shows it only for the hop limit and the walk's edges, not for a store of any size.
 
     The check refuses a fixture that cannot tell a right answer from a wrong one, before it
     trusts it.
@@ -3352,6 +3358,7 @@ class ClassEdgesFixture:
     instance_neighbour: str
     chain: tuple[str, ...]
     chain_max_hops: int
+    leaving_edge: tuple[str, str, str]
     subclass_relationship: str = "subClassOf"
 
 
@@ -3380,6 +3387,16 @@ def check_mesh_graph_class_edges_contract(
     ):
         if not pair <= set(f.walk_nodes):
             _fail(op, f"fixture: {label}: {sorted(pair - set(f.walk_nodes))!r} missing")
+    if f.subject not in f.walk_nodes:
+        _fail(op, "fixture: subject must be in walk_nodes")
+    le_src, le_dst, le_rel = f.leaving_edge
+    if (le_rel == f.subclass_relationship or le_src not in f.walk_nodes
+            or le_dst in set(f.walk_nodes) | set(f.chain)
+            or le_dst in (f.lone_class, f.linked_class, f.mixed_class, f.incoming_neighbour)):
+        _fail(op, "fixture: leaving_edge must be a non-subclass edge from a walk node to a "
+                  "class on no walk and not in uris")
+    if f.leaving_edge in f.walk_edges:
+        _fail(op, "fixture: walk_edges must not hold the leaving_edge")
     if len({e for e in f.walk_edges if e[0] == f.subject}) < 2:
         _fail(op, "fixture: walk_edges must hold both edges from the subject to its parents")
     if len(f.chain) < f.chain_max_hops + 2:
@@ -3454,6 +3471,10 @@ def check_mesh_graph_class_edges_contract(
     if missing:
         _fail(op, f"the walk from a class with two parents dropped edges {sorted(missing)!r}; "
                   "every edge on every path is returned, not one predecessor per node")
+    extra = got_edges - set(f.walk_edges)
+    if extra:
+        _fail(op, f"the walk returned extra edges {sorted(extra)!r}: only subClassOf edges on "
+                  "a path up from ancestors_of belong to it")
     walked = {n["uri"] for n in nodes}
     absent = set(f.walk_nodes) - walked
     if absent:
@@ -3474,8 +3495,9 @@ def check_mesh_graph_class_edges_contract(
         ("an instance uri as ancestors_of",
          call(f.person, [f.lone_class], ancestors_of=f.instance_uri)),
     ):
-        if out.outcome not in ("answered", "empty"):
-            _fail(op, f"{why}: produced {out.outcome!r}, not an answer")
+        if out.outcome != "answered":
+            _fail(op, f"{why}: produced {out.outcome!r}, not 'answered'; the lone class "
+                      "beside it is a class and has a node row")
         for text in _strings_in(list(out.rows)):
             if f.instance_uri in text:
                 _fail(op, f"{why} was revealed: {f.instance_uri!r} appears in {text!r}")
@@ -3487,6 +3509,15 @@ def check_mesh_graph_class_edges_contract(
         if f.instance_neighbour in text:
             _fail(op, f"an edge to the non-class neighbour {f.instance_neighbour!r} was "
                       f"returned (in {text!r})")
+
+    # ── 5b. nothing asked is a class: 'empty', never 'answered' with no rows ───────────────
+    for why, out in (
+        ("only an instance in uris", call(f.person, [f.instance_uri])),
+        ("only a non-class in uris and as ancestors_of",
+         call(f.person, [f.instance_uri], ancestors_of=f.instance_neighbour)),
+    ):
+        if out.outcome != "empty":
+            _fail(op, f"{why}: produced {out.outcome!r}, not 'empty'")
 
     # ── 6. max_hops is honoured ──────────────────────────────────────────────────────────
     k = f.chain_max_hops
@@ -3519,6 +3550,13 @@ def check_mesh_graph_class_edges_contract(
         _fail(op, f"edge rows are not sorted by (source, target, relationship): {tri!r}")
     if len(tri) != len(set(tri)):
         _fail(op, f"an edge appears more than once: {tri!r}")
+    # exact: the walk's edges plus the one-hop edges of the classes in uris (the incoming edge;
+    # the lone and mixed classes have none, and the subject's are already walk edges)
+    expected_edges = set(f.walk_edges) | {tuple(f.incoming_edge)}
+    if set(tri) != expected_edges:
+        _fail(op, f"edge rows are not exactly the walk plus the one-hop edges of uris: extra "
+                  f"{sorted(set(tri) - expected_edges)!r}, missing "
+                  f"{sorted(expected_edges - set(tri))!r}")
     expected_nodes = set(classes_in_uris) | set(f.walk_nodes)
     if set(node_uris) != expected_nodes:
         _fail(op, f"node rows are not exactly the classes in uris plus the walk: extra "
