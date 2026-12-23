@@ -443,3 +443,96 @@ def test_only_zero_argument_str_methods_resolve(tmp_path):
 def test_a_bare_name_or_call_is_not_a_read(tmp_path):
     src = 'BASE = "MATCH (n) RETURN n"\ndef f():\n    return BASE.strip()\n'
     assert _reads(tmp_path, src) == [("BASE", 1)]
+
+
+# ── Pins for behaviour a mutation of the checker would otherwise change unseen ─────────────────
+
+
+def test_match_without_return_is_not_a_read(tmp_path):
+    assert _sites(tmp_path, {"a.py": 'Q = "MATCH (n) WITH n"\n'}) == []
+
+
+def test_declared_two_found_one_says_lower_reads_to_one(tmp_path):
+    root = _pkg(tmp_path, {"a.py": 'def f():\n    return "MATCH (n) RETURN n"\n'})
+    ratchet = declare_cypher_read_ratchet((), [CypherReadSite("a.py", "f", reads=2)])
+    (finding,) = find_cypher_read_ratchet_findings(root, ratchet)
+    assert finding.kind == "converted_still_listed"
+    assert "lower reads to 1" in finding.detail
+
+
+def test_a_chain_with_an_unknown_piece_counts_one_read(tmp_path):
+    src = 'def f(x):\n    return "MATCH (n) RETURN n" + x\n'
+    assert _reads(tmp_path, src) == [("f", 1)]
+
+
+def test_class_level_read_that_is_not_a_single_assignment_is_sited_at_the_class(tmp_path):
+    src = 'class C:\n    A, B = "MATCH (n) RETURN n", 1\n'
+    assert _sites(tmp_path, {"a.py": src}) == [("a.py", "C")]
+
+
+def test_argument_default_and_decorator_argument_are_sited_at_module(tmp_path):
+    q = '"MATCH (n) RETURN n"'
+    assert _sites(tmp_path, {"a.py": f"def f(q={q}):\n    return 1\n"}) == [("a.py", "<module>")]
+    assert _sites(tmp_path, {"a.py": f"@d({q})\ndef f():\n    return 1\n"}) == [("a.py", "<module>")]
+
+
+def test_class_bases_and_keyword_defaults_are_scanned(tmp_path):
+    q = '"MATCH (n) RETURN n"'
+    assert _sites(tmp_path, {"a.py": f"class C(make({q})):\n    pass\n"}) == [("a.py", "<module>")]
+    assert _sites(tmp_path, {"a.py": f"def f(*, q={q}):\n    return 1\n"}) == [("a.py", "<module>")]
+
+
+def test_a_bare_string_after_the_first_statement_is_still_a_read(tmp_path):
+    src = 'def f():\n    x = 1\n    "MATCH (n) RETURN n"\n'
+    assert _sites(tmp_path, {"a.py": src}) == [("a.py", "f")]
+
+
+def test_an_fstring_placeholder_still_separates_words(tmp_path):
+    src = 'def f(a):\n    return f"MATCH (n) X{a}RETURN n"\n'
+    assert _sites(tmp_path, {"a.py": src}) == [("a.py", "f")]
+
+
+def test_adapter_prefix_needs_a_path_separator(tmp_path):
+    q = 'def f():\n    return "MATCH (n) RETURN n"\n'
+    files = {"pkg/adapter/a.py": q, "pkg/adapter_two.py": q, "pkg/adapter.py": q}
+    got = _sites(tmp_path, files, adapters=("pkg/adapter",))
+    assert got == [("pkg/adapter.py", "f"), ("pkg/adapter_two.py", "f")]
+
+
+def test_declare_refuses_absolute_adapters_of_both_styles():
+    for bad in ("/abs", "C:/x", "C:\\x"):
+        with pytest.raises(ValueError, match="absolute adapter"):
+            declare_cypher_read_ratchet((bad,), ())
+
+
+def test_declare_refuses_a_blank_function_and_an_absolute_remaining_path():
+    with pytest.raises(ValueError, match="blank path or function"):
+        declare_cypher_read_ratchet((), [CypherReadSite("a.py", "")])
+    for bad in ("/abs/a.py", "C:/x/a.py"):
+        with pytest.raises(ValueError, match="absolute remaining path"):
+            declare_cypher_read_ratchet((), [CypherReadSite(bad, "f")])
+
+
+def test_declare_collects_a_non_site_entry_instead_of_raising_attribute_error():
+    with pytest.raises(ValueError) as e:
+        declare_cypher_read_ratchet(("",), ["a.py:f", CypherReadSite("a.py", "f", reads=0)])
+    msg = str(e.value)
+    assert "not a CypherReadSite" in msg and "blank adapter" in msg and "reads" in msg
+
+
+def test_a_windows_style_declaration_behaves_like_the_posix_one(tmp_path):
+    q = 'def f():\n    return "MATCH (n) RETURN n"\n'
+    root = _pkg(tmp_path, {"pkg/a.py": q, "pkg/adapter/b.py": q})
+    win = declare_cypher_read_ratchet(("pkg\\adapter\\",), [CypherReadSite("pkg\\a.py", "f")])
+    assert win.adapters == ("pkg/adapter",)
+    assert find_cypher_read_ratchet_findings(root, win) == []  # matches the site, exempts the adapter
+    with pytest.raises(ValueError, match="duplicate"):
+        declare_cypher_read_ratchet(
+            (), [CypherReadSite("pkg\\a.py", "f"), CypherReadSite("pkg/a.py", "f")]
+        )
+    with pytest.raises(ValueError, match="duplicate"):
+        declare_cypher_read_ratchet(
+            (), [CypherReadSite("pkg/a.py", "f"), CypherReadSite("pkg\\a.py", "f")]
+        )
+    with pytest.raises(ValueError, match="inside adapter"):
+        declare_cypher_read_ratchet(("pkg\\adapter\\",), [CypherReadSite("pkg/adapter/b.py", "f")])
