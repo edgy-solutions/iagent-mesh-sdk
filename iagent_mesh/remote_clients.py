@@ -54,7 +54,7 @@ still succeeds after the ruling would understate how settled the retirement is.
 from __future__ import annotations
 
 import warnings
-from typing import Sequence
+from typing import Optional, Sequence
 
 import httpx
 
@@ -221,6 +221,24 @@ class MeshGraphRemoteClient:
         return self._call(
             "labels_for",
             {"initiator": initiator.model_dump(mode="json"), "uris": list(uris)},
+        )
+
+    def class_edges(
+        self,
+        initiator: Initiator,
+        uris: Sequence[str],
+        *,
+        ancestors_of: Optional[str] = None,
+        max_hops: int = 8,
+    ) -> MeshResult:
+        return self._call(
+            "class_edges",
+            {
+                "initiator": initiator.model_dump(mode="json"),
+                "uris": list(uris),
+                "ancestors_of": ancestors_of,
+                "max_hops": max_hops,
+            },
         )
 
     def classes_named(self, initiator: Initiator, names: Sequence[str]) -> MeshResult:

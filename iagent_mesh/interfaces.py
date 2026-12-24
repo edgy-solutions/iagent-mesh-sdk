@@ -103,6 +103,7 @@ __all__ = [
     "PayloadValue",
     "MeshOntologyWriter",
     "EntityIdentity",
+    "EntityFields",
     "EntityContent",
     "RedactionRecord",
     "ExplorePage",
@@ -112,6 +113,7 @@ __all__ = [
     "ClosureStep",
     "NeighbourCheck",
     "RoutePage",
+    "CountedPage",
     "ROUTE_READ_OPERATIONS",
     "MeshGraphRouteReads",
 ]
@@ -527,6 +529,61 @@ class MeshGraph(Protocol):
 
         Admits a service identity and refuses a delegate
         (:meth:`Initiator.require_person_or_service`).
+        """
+
+    def class_edges(
+        self,
+        initiator: Initiator,
+        uris: Sequence[str],
+        *,
+        ancestors_of: Optional[str] = None,
+        max_hops: int = 8,
+    ) -> MeshResult:
+        """The class map's nodes and edges in one read.
+
+        Person only: ``initiator.require_person("graph.class_edges")``. It is not in
+        ``MESH_GRAPH_SERVICE_READS``; widening that list of eight needs a ruling.
+
+        Rows are dicts, each with a ``kind``:
+
+        - ``{"kind": "node", "uri": str, "labels": list[str]}`` for every ``OntologyClass`` among
+          ``uris``, for ``ancestors_of`` if it is a class, and for every class the ancestor walk
+          reaches. A class with no edges, and a subject with no parents, still get a node row.
+          ``labels`` are the node's store labels, sorted.
+        - ``{"kind": "edge", "source": str, "target": str, "relationship": str}`` for every edge
+          between a class in ``uris`` and an ``OntologyClass`` neighbour, in either direction and
+          of any relationship type (``source`` and ``target`` give the direction), and for every
+          ``subClassOf`` edge on every path of the walk from ``ancestors_of`` up to ``max_hops``.
+          A class with two parents keeps both edges.
+
+        A neighbour outside ``uris`` gets no node row; it appears only by uri in an edge row.
+        Node rows come first, sorted by uri, then edge rows, sorted by (source, target,
+        relationship). A node appears once per uri and an edge once per (source, target,
+        relationship).
+
+        A uri in ``uris``, or ``ancestors_of``, that is not an ``OntologyClass`` yields no row,
+        and an edge to a non-class neighbour is not returned. So an instance URI passed in is
+        never revealed, as with :meth:`labels_for`.
+
+        This read applies no per-class view gate. A caller that shows the rows to a person
+        applies its own.
+
+        This read never cuts: every row it finds is returned, with no row limit and no
+        truncation, because a missing node row would read as "this class is gone".
+
+        ``ValueError``, raised before any read: empty ``uris``; a bare ``str`` as ``uris``; a
+        blank entry in ``uris``; a blank ``ancestors_of``; ``max_hops`` outside 1..8 (a bool is
+        refused too).
+
+        REFUSES RATHER THAN DEGRADING, as :meth:`ancestors` does: a partial map presented as the
+        live graph is the failure the honesty contract exists to stop.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | at least one row was found | one or more, node rows then edge rows | none |
+        | ``empty`` | asked, and nothing in uris or ancestors_of is a class | none | none |
+        | ``failed`` | the read was asked and raised | none | required |
+        | ``unreachable`` | the store did not answer | none | required |
         """
 
     def classes_named(self, initiator: Initiator, names: Sequence[str]) -> MeshResult:
@@ -1821,6 +1878,11 @@ class MeshGraphWriter(Protocol):
     node is absent", which may already have been true. It is keyed on ``(label, id)`` for the same
     reason ``has_node`` is: that pair is this Protocol's whole notion of a node's identity, stated
     once by ``write_node`` and reused rather than re-invented by its two siblings.
+
+    **AMENDED AGAIN, 2026-12-22.** ``edge_payloads`` joined as a new method, for the registrar's
+    read-back of the predicate edge it has just written. Because this Protocol is
+    ``runtime_checkable``, an implementation without ``edge_payloads`` stops passing
+    ``isinstance(x, MeshGraphWriter)``.
     """
 
     def write_edge(
@@ -1865,6 +1927,40 @@ class MeshGraphWriter(Protocol):
         edge matches, ``outcome="empty"`` when none do — never a bare ``bool``, so "determined
         absent" stays distinguishable from "could not determine" the same way every other read in
         this SDK keeps that distinction.
+        """
+
+    def edge_payloads(
+        self,
+        initiator: Initiator,
+        *,
+        identity_filter: EdgeIdentityFilter,
+        fields: Sequence[str],
+    ) -> MeshResult:
+        """The payload of every edge matching ``identity_filter``, limited to ``fields``. Person
+        or delegate only: ``initiator.require_person_or_delegate("graph.edge_payloads")`` refuses
+        a service by raising :class:`ServiceIdentityRefused`.
+
+        **ADDED 2026-12-22**, for the registrar's read-back of the edge it has just written. It
+        reads the writer's own writes (read-your-own-write), the same reason ``has_edges`` lives
+        here and not on :class:`MeshGraph`. It is a new method, not a new argument on
+        ``has_edges``, because this Protocol has shipped.
+
+        ``fields`` names the payload keys to return. It must be non-empty, every entry non-blank,
+        with no duplicates; otherwise ``ValueError`` names the problem, raised BEFORE the store is
+        asked. A bare ``str`` is a ``ValueError`` too: it is not a sequence of names.
+
+        One row per matching edge: ``{"subject", "verb", "object", "key", "payload"}``. ``payload``
+        is a dict of ONLY the requested fields the edge carries, values as stored (strings, as
+        ``write_edge`` takes them). A requested field the edge does not carry is ABSENT from
+        ``payload``, not ``None``. A key that was not requested never appears. Rows are ordered by
+        ``(subject, verb, object, key)``.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more edges match | one or more, each a dict of ``subject``, ``verb``, ``object``, ``key`` and ``payload`` | none |
+        | ``empty`` | the store was asked and no edge matches | none | none |
+        | ``failed`` | the store was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
         """
 
     def write_node(
@@ -2244,7 +2340,66 @@ class MeshOntologyWriter(Protocol):
         """
 
 
+@runtime_checkable
+class MeshCatalogueWriter(Protocol):
+    """A catalogue write for a tool's properties. Added 2026-12-22 for the invincible-agent
+    registrar, which writes a tool's properties to the catalogue when the tool registers.
+
+    It is a sibling of :class:`MeshCatalogue`, not a method on it, because the read Protocols stay
+    read-only (see "the write half, ruled 2026-09-27"). It has one method, ``write_tool``. URNs
+    are opaque: carried and compared, never parsed, as :class:`MeshCatalogue` says.
+    """
+
+    def write_tool(
+        self,
+        initiator: Initiator,
+        *,
+        urn: str,
+        description: str = "",
+        properties: Mapping[str, str] = MappingProxyType({}),
+    ) -> MeshWriteResult:
+        """Write a tool's description and custom properties to the catalogue, keyed by ``urn``.
+        The DataHub implementation maps this to one properties aspect on the tool's model entity.
+
+        Person or delegate only: ``initiator.require_person_or_delegate(...)``. A service is
+        refused by raising :class:`ServiceIdentityRefused`.
+
+        UPSERT BY URN, AND IT REPLACES. A second write to the same ``urn`` replaces the
+        description and the WHOLE property map. A key present in the first write and absent from
+        the second is gone afterwards. It never merges, because a tool registered again with
+        fewer properties must not keep stale ones. An empty ``description`` means no description.
+
+        ``ValueError`` is raised BEFORE the store is asked when ``urn`` is blank, when any
+        property key is blank, or when any property value is not a ``str``. A bool or an int is
+        refused, not coerced.
+
+        This does NOT check that ``urn`` names a known tool or class. The catalogue holds what it
+        is given.
+
+        | outcome | when | detail |
+        |---|---|---|
+        | ``written`` | the catalogue accepted the write | none |
+        | ``failed`` | the catalogue was asked and raised or answered with an error | required |
+        | ``unreachable`` | the catalogue could not be asked, or a gateway in front of it answered 502, 503 or 504 | required |
+
+        ``refused`` is not returned: identity and input failures raise. ``written_without_vector``
+        never applies, because nothing here carries a vector.
+        """
+
+
 # ── the governed query path: MeshGraphExplore, DRAFT — docs/governed_query_path_spec.md ────────
+
+
+class EntityFields(BaseModel):
+    """One entity named, with the declared properties a route read was asked for: its ``uri``,
+    its ``label`` and ``fields``, keyed by exactly the names asked, in the order asked. A
+    property the entity lacks is ``None``. Returned only for an entity that passed the gate."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    uri: str
+    label: str
+    fields: Mapping[str, object]
 
 
 class EntityIdentity(BaseModel):
@@ -2519,17 +2674,55 @@ class RoutePage(BaseModel):
         return self
 
 
+class CountedPage(BaseModel):
+    """The rows of one answered :meth:`~MeshGraphRouteReads.neighbours` read: one page by offset.
+
+    ``cap`` is the implementation's declared ``RESULT_CAP``. ``offset`` is where the page starts
+    in the ordered, gated neighbours and ``total`` is how many there are in all. ``total`` counts
+    only entities that passed the gate (as ``cut_short_by`` does in :class:`ExplorePage`), never
+    one gated out. ``items`` may be empty: the start passed the gate and has no neighbour that
+    did, or ``offset`` is at or past ``total``. Items are :class:`EntityIdentity` when no
+    ``fields`` were asked and :class:`EntityFields` when they were, never a mix. A page is never short except at the end, never
+    over the cap, and empty exactly when ``offset >= total``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: tuple[Union[EntityIdentity, EntityFields], ...]
+    cap: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    total: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _the_page_is_what_total_and_offset_say(self) -> "CountedPage":
+        kinds = {type(i) for i in self.items}
+        if len(kinds) > 1:
+            raise ValueError(
+                f"items mix {EntityIdentity.__name__} and {EntityFields.__name__}. A page is "
+                f"all one or all the other"
+            )
+        want = max(0, min(self.cap, self.total - self.offset))
+        if len(self.items) != want:
+            raise ValueError(
+                f"{len(self.items)} items on a page with cap={self.cap}, offset={self.offset} "
+                f"and total={self.total}. Such a page holds exactly {want}: never short except "
+                f"at the end, never over the cap, and empty only when offset >= total"
+            )
+        return self
+
+
 #: The operation names each :class:`MeshGraphRouteReads` method passes to
 #: :meth:`Initiator.require_person`, and writes as ``RedactionRecord.operation``.
 ROUTE_READ_OPERATIONS: tuple[str, ...] = (
     "graph.route.find", "graph.route.closure", "graph.route.has_neighbours",
+    "graph.route.neighbours",
 )
 
 
 @runtime_checkable
 class MeshGraphRouteReads(Protocol):
     """Graph reads for route CODE: key lookup, equality, ordering, a bounded closure, a batched
-    neighbour check, and a continuation cursor. **DRAFT; NOT BUILT ANYWHERE.** Ruled 2026-12-18
+    neighbour check, one hop in either direction paged by offset, and a continuation cursor. **DRAFT; NOT BUILT ANYWHERE.** Ruled 2026-12-18
     (gaps G1-G6 of #29); see ``docs/interfaces.md`` section 11.
 
     **Code-only.** Route code calls these. They are never in a model's tool catalogue: the
@@ -2553,6 +2746,7 @@ class MeshGraphRouteReads(Protocol):
     - ``MATCH_PROPERTIES``: per label, the properties ``find`` may match on. A key lookup (G1)
       and an equality filter (G2) both go through it.
     - ``ORDER_PROPERTIES``: per label, the properties ``find`` may order by (G4).
+    - ``FIELD_PROPERTIES``: per label, the properties ``neighbours`` may return as fields.
     - ``CLOSURE_DEPTHS``: per relationship, the most hops ``closure`` walks, each >= 1 (G3). The
       caller never passes a depth.
 
@@ -2567,7 +2761,8 @@ class MeshGraphRouteReads(Protocol):
     fixture the implementer builds.
 
     Also from the spec, not tested by that check: every method runs in the driver's read-only
-    transaction mode.
+    transaction mode, and the ``fields`` of ``neighbours`` come from the same read as the page
+    and its total.
     """
 
     #: This interface answers one way, so its results carry no mode.
@@ -2582,6 +2777,9 @@ class MeshGraphRouteReads(Protocol):
     #: Per label, the properties ``find`` may order by (G4). Declared, no default.
     ORDER_PROPERTIES: Mapping[str, tuple[str, ...]]
 
+    #: Per label, the properties ``neighbours`` may return as fields. Declared, no default.
+    FIELD_PROPERTIES: Mapping[str, tuple[str, ...]]
+
     #: Per relationship, the most hops ``closure`` walks, each at least 1 (G3). Declared, no default.
     CLOSURE_DEPTHS: Mapping[str, int]
 
@@ -2591,17 +2789,24 @@ class MeshGraphRouteReads(Protocol):
         *,
         label: str,
         equals: Mapping[str, object] = MappingProxyType({}),
+        absent: Sequence[str] = (),
         order_by: Optional[str] = None,
         descending: bool = False,
         cursor: Optional[str] = None,
     ) -> MeshResult:
         """Identities of the entities with ``label`` whose properties equal every pair in
-        ``equals`` (exact ``==``, all must match) that the initiator may read. An empty ``equals``
-        is no filter.
+        ``equals`` (exact ``==``, all must match) and that have no value for every property named
+        in ``absent``, that the initiator may read. An empty ``equals`` and an empty ``absent``
+        are each no filter. In Neo4j terms ``absent`` is ``IS NULL``: a null property and a
+        missing one are the same.
 
-        After ``require_person``: a key of ``equals`` not in ``MATCH_PROPERTIES.get(label, ())``
-        raises ``ValueError`` naming the property and the label, and so does an ``order_by`` not
-        in ``ORDER_PROPERTIES.get(label, ())``. A ``cursor`` is checked as described on the class.
+        After ``require_person``: a key of ``equals`` or a name in ``absent`` not in
+        ``MATCH_PROPERTIES.get(label, ())`` raises ``ValueError`` naming the property and the
+        label, and so does an ``order_by`` not in ``ORDER_PROPERTIES.get(label, ())``. A name in
+        both ``equals`` and ``absent``, a blank name in ``absent``, and an ``absent`` that is a
+        bare ``str`` (so that ``absent="x"`` is never read as a set of characters) each raise
+        ``ValueError``. A ``cursor`` is checked as described on the class, and is bound to
+        ``absent`` as it is to ``equals``.
 
         **Order.** With ``order_by``, by that property (descending if asked), ties broken by uri
         ascending; an entity without the property sorts after every entity that has it, in either
@@ -2673,6 +2878,74 @@ class MeshGraphRouteReads(Protocol):
         |---|---|---|---|
         | ``answered`` | at least one start passes the gate | one ``NeighbourCheck`` per start that passed, in input order | none |
         | ``empty`` | no start passes the gate, whether absent or gated out | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def neighbours(
+        self,
+        initiator: Initiator,
+        *,
+        of_identity: str,
+        relationship: str,
+        direction: Literal["out", "in"],
+        label: str,
+        order_by: Optional[str] = None,
+        descending: bool = False,
+        offset: int = 0,
+        fields: Sequence[str] = (),
+    ) -> MeshResult:
+        """The entities with ``label`` one ``relationship`` hop from ``of_identity``, in the
+        direction asked, that the initiator may read: one page, by offset, with a total.
+
+        ``initiator.require_person("graph.route.neighbours")`` runs first. ``direction="out"``
+        returns the entities that ``of_identity`` has a ``relationship`` edge TO. ``direction="in"``
+        returns the entities that have a ``relationship`` edge to ``of_identity``. Each neighbour
+        appears once, however many such edges it has. ``direction`` has no default: the caller
+        says. :meth:`MeshGraphExplore.traverse` is unchanged and stays outward only.
+
+        **The gate (C1) at both ends.** ``of_identity`` must pass the gate; if it does not, the
+        answer is ``empty``, exactly as for an identity that does not exist. Each neighbour is
+        gated before ordering, before the offset and before the cap.
+
+        **Order**, as :meth:`find`: by ``order_by`` if given (descending if asked), ties by uri
+        ascending, an entity without the property after every entity with it in either direction;
+        otherwise by uri ascending. The page is the ordered, gated neighbours from ``offset``, at
+        most ``RESULT_CAP`` of them.
+
+        **The start passing the gate is what answers.** The answer is ``answered`` with exactly
+        one ``CountedPage`` as its only row, even when it holds no items (no neighbour passed, or
+        ``offset >= total``). So "the start exists for you and has none" is told apart from
+        "absent or gated out" (``empty``) in one call, and absent and gated out still read the
+        same. The caller needs no second read.
+
+        **C2.** A gated-out neighbour is a ``RedactionRecord`` (``operation``
+        ``graph.route.neighbours``), never counted in ``total`` and never in ``detail``. A
+        gated-out start is a ``RedactionRecord`` too, as :meth:`closure` records its start.
+
+        **Fields.** With ``fields`` empty each item is an ``EntityIdentity``, as before. With
+        ``fields`` given each item is an ``EntityFields`` whose ``fields`` has exactly those keys,
+        in that order; a property the neighbour lacks is ``None``. The page, its order and
+        ``total`` are the same as without ``fields``. The values come from the same read as the
+        page and its total, so a caller never needs a second read that could see a different
+        graph.
+
+        **Offset, not cursor.** An offset is a position the caller builds. It carries no
+        permission, and each page is gated when it is read. Two pages read at different times may
+        overlap or skip if the graph changed between them. There is no cursor argument.
+
+        After ``require_person`` and before any read, ``ValueError``: a blank ``of_identity``,
+        ``relationship`` or ``label``; a ``direction`` that is not ``"out"`` or ``"in"``; an
+        ``order_by`` not in ``ORDER_PROPERTIES.get(label, ())`` (the message names the property
+        and the label); an ``offset`` that is not an int, is a bool, or is negative; ``fields`` given as a ``str``;
+        a blank field; a field named twice; a field not in ``FIELD_PROPERTIES.get(label, ())``
+        (the message names the field and the label).
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the start passes the gate | exactly one ``CountedPage`` of ``EntityIdentity``, or of ``EntityFields`` when ``fields`` is given, items possibly empty | none |
+        | ``empty`` | the start is absent or gated out | none | none |
         | ``failed`` | the store was asked and raised | none | required |
         | ``unreachable`` | the store could not be asked | none | required |
         """
