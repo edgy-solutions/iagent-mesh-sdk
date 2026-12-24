@@ -287,6 +287,25 @@ def test_a_read_that_refuses_a_delegate_with_the_service_refusal_is_caught():
         _arm(G())
 
 
+def test_a_read_that_refuses_a_service_for_bad_names_is_caught():
+    # A service is admitted; its bad names are a ValueError, never an identity refusal. Every
+    # good-names call admits the service, so only check (i)'s validation loop sees this.
+    class ServiceRefusedOnBadNames(_Graph):
+        def classes_named(self, initiator, names):
+            self._gate(initiator)
+            try:
+                self._validate(names)
+            except ValueError as e:
+                if initiator.kind == "service":
+                    raise ServiceIdentityRefused(f"bad names from a service: {e}") from e
+                raise
+            return super().classes_named(initiator, names)
+
+    with pytest.raises(ConformanceFailure,
+                       match="graph.classes_named: identity: refused a service while validating"):
+        _arm(ServiceRefusedOnBadNames())
+
+
 def test_a_failed_outcome_for_a_store_that_was_asked_is_caught():
     class G(_Graph):
         def classes_named(self, initiator, names):
