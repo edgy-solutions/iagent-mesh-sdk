@@ -6,7 +6,7 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## Unreleased
+## 0.9.36 — released 2026-12-24
 
 ### Added
 - `MeshGraphRouteReads.neighbours` reads one hop in either direction (`direction="out"` or `"in"`, no default), paged by offset, with a total, and the page model `CountedPage(items, cap, offset, total)`. A start that passes the gate always answers `answered` with one `CountedPage`, even an empty one, so "none for you" is told apart from "absent or gated out" (`empty`) in one call. Both ends are gated, a gated-out neighbour is audited and never counted, and `MeshGraphExplore.traverse` is unchanged. `graph.route.neighbours` joins `ROUTE_READ_OPERATIONS`, which is exported and now has a fourth entry, so code that unpacks it into three names breaks.
