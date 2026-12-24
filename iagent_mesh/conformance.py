@@ -26,6 +26,7 @@ their store; it asserts that fixture discriminates before trusting it.
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -44,6 +45,8 @@ from .interfaces import (
     EntityIdentity,
     CursorRefused,
     DelegateIdentityRefused,
+    EdgeIdentity,
+    EdgeIdentityFilter,
     ExplorePage,
     Initiator,
     MeshCatalogue,
@@ -75,6 +78,7 @@ __all__ = [
     "check_graph_writer_contract",
     "check_vectors_writer_contract",
     "check_graph_writer_has_edges_contract",
+    "check_graph_writer_edge_payloads_contract",
     "check_graph_writer_key_only_delete_contract",
     "check_vectors_writer_delete_contract",
     "check_graph_writer_write_node_contract",
@@ -94,6 +98,7 @@ __all__ = [
     "check_mesh_catalogue_lineage_edges_contract",
     "check_mesh_catalogue_truncation_contract",
     "check_mesh_catalogue_identity_contract",
+    "check_mesh_catalogue_writer_contract",
     "check_system_of_record_query_contract",
     "check_system_of_record_query_independence_contract",
     "check_provenance_floor_contract",
@@ -102,6 +107,8 @@ __all__ = [
     "check_graph_explore_contract",
     "RouteReadsFixture",
     "check_graph_route_reads_contract",
+    "ClassEdgesFixture",
+    "check_mesh_graph_class_edges_contract",
     "NeighboursFixture",
     "check_graph_route_reads_neighbours_contract",
 ]
@@ -1159,6 +1166,152 @@ def check_graph_writer_has_edges_contract(
                   f"was actually written cannot prove presence OR absence")
 
 
+def check_graph_writer_edge_payloads_contract(
+    *,
+    call_write_edge: Callable[[], MeshWriteResult],
+    written_identity: EdgeIdentity,
+    written_payload: Mapping[str, str],
+    call_write_second_edge: Callable[[], MeshWriteResult],
+    second_identity: EdgeIdentity,
+    call_edge_payloads: Callable[[EdgeIdentityFilter, Sequence[str]], MeshResult],
+    unwritten_filter: EdgeIdentityFilter,
+    call_edge_payloads_as_service: Callable[[], object] | None = None,
+) -> None:
+    """The `edge_payloads` contract: the read returns exactly the requested payload fields the
+    edge carries, nothing else, and discriminates written from unwritten.
+
+    `call_write_edge` writes one edge whose payload is `written_payload` (at least three keys) at
+    `written_identity`. `call_edge_payloads` reads with a filter and a field list.
+    `unwritten_filter` matches nothing the fixture wrote. `call_edge_payloads_as_service`, if
+    given, makes the same read as a service and must raise `ServiceIdentityRefused`.
+
+    ORDER: `call_write_second_edge` writes a second edge at `second_identity`, AFTER the first. It
+    must share `written_identity.subject` and must sort BEFORE `written_identity` on `(subject,
+    verb, object, key)`, so that write order and documented order differ; the arm reads both
+    with the subject alone and requires them in sorted order. A fixture that cannot tell sorted
+    order from write order is a ValueError.
+    """
+    op = "graph.edge_payloads"
+
+    if len(written_payload) < 3:
+        raise ValueError(
+            f"{op}: written_payload needs at least 3 keys so one can be left unrequested and one "
+            f"requested, got {len(written_payload)}"
+        )
+
+    def order_key(i: EdgeIdentity) -> tuple[str, str, str, str]:
+        return (i.subject, i.verb, i.object, i.key)
+
+    if second_identity.subject != written_identity.subject:
+        raise ValueError(f"{op}: second_identity must share written_identity's subject")
+    if not order_key(second_identity) < order_key(written_identity):
+        raise ValueError(f"{op}: second_identity must sort before written_identity, so write "
+                         f"order and documented order differ")
+
+    written = call_write_edge()
+    if not written.applied:
+        _fail(op, f"the write itself did not apply: outcome={written.outcome!r} "
+                  f"detail={written.detail!r} — nothing to verify edge_payloads against")
+    second = call_write_second_edge()
+    if not second.applied:
+        _fail(op, f"the second write did not apply: outcome={second.outcome!r} "
+                  f"detail={second.detail!r}")
+
+    keys = list(written_payload)
+    unrequested = keys[-1]
+    never_written = "never_written_field"
+    while never_written in written_payload:
+        never_written += "_"
+    requested = keys[:-1] + [never_written]
+    expected = {k: written_payload[k] for k in keys[:-1]}
+    full_filter = EdgeIdentityFilter(
+        subject=written_identity.subject, verb=written_identity.verb,
+        object=written_identity.object, key=written_identity.key,
+    )
+
+    present = call_edge_payloads(full_filter, requested)
+    absent = call_edge_payloads(unwritten_filter, requested)
+
+    assert_fixture_discriminates(
+        f"{op} matching vs non-matching filter", present, absent, describe=lambda r: r.outcome
+    )
+
+    if present.outcome != "answered":
+        _fail(op, f"a full four-field filter for the edge just written produced "
+                  f"{present.outcome!r}, not 'answered'. The write reported success and "
+                  f"edge_payloads disagrees")
+    if len(present.rows) != 1:
+        _fail(op, f"a full four-field filter matches one edge but produced {len(present.rows)} "
+                  f"rows")
+    row = present.rows[0]
+    if not isinstance(row, Mapping):
+        _fail(op, f"a row must be a mapping of subject, verb, object, key and payload, got "
+                  f"{type(row).__name__}")
+    for name in ("subject", "verb", "object", "key"):
+        if row.get(name) != getattr(written_identity, name):
+            _fail(op, f"row {name}={row.get(name)!r} is not the written edge's "
+                      f"{getattr(written_identity, name)!r}")
+    if "payload" not in row:
+        _fail(op, "the row has no 'payload': it carries identity only, as has_edges rows do")
+    payload = row["payload"]
+    if payload != expected:
+        extra = sorted(set(payload) - set(expected)) if isinstance(payload, Mapping) else []
+        hint = ""
+        if unrequested in extra:
+            hint = f" The unrequested key {unrequested!r} came back: `fields` was ignored."
+        if never_written in extra:
+            hint += (f" The never-written key {never_written!r} came back: a missing field must "
+                     f"be absent, not filled in.")
+        _fail(op, f"payload is {payload!r}, expected exactly the requested fields the edge "
+                  f"carries, {expected!r}.{hint}")
+
+    if absent.outcome != "empty":
+        _fail(op, f"a filter matching nothing the fixture ever wrote produced "
+                  f"{absent.outcome!r}, not 'empty'. A read that answers regardless of what was "
+                  f"written cannot prove presence OR absence")
+    if absent.rows:
+        _fail(op, f"an 'empty' result carried {len(absent.rows)} rows")
+
+    both = call_edge_payloads(EdgeIdentityFilter(subject=written_identity.subject), requested)
+    if both.outcome != "answered" or len(both.rows) != 2:
+        _fail(op, f"a subject-only filter matches two edges but produced {both.outcome!r} with "
+                  f"{len(both.rows)} rows")
+    got = [tuple(r.get(n) if isinstance(r, Mapping) else None
+                 for n in ("subject", "verb", "object", "key")) for r in both.rows]
+    want = [order_key(second_identity), order_key(written_identity)]
+    if got != want:
+        _fail(op, f"rows are not ordered by (subject, verb, object, key): got {got!r}, "
+                  f"expected {want!r}")
+
+    for label, bad in (
+        ("an empty list", []),
+        ("a blank name", [""]),
+        ("a whitespace-only name", ["  "]),
+        ("a duplicate name", ["a", "a"]),
+        ("a bare str", "endpoint_url"),
+    ):
+        try:
+            call_edge_payloads(full_filter, bad)
+        except ValueError:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"fields={bad!r} ({label}) must raise ValueError, got "
+                      f"{type(exc).__name__}: {exc}")
+        _fail(op, f"fields={bad!r} ({label}) was accepted; it must raise ValueError before the "
+                  f"store is asked")
+
+    if call_edge_payloads_as_service is not None:
+        try:
+            call_edge_payloads_as_service()
+        except ServiceIdentityRefused:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"a SERVICE must be refused with ServiceIdentityRefused, got "
+                      f"{type(exc).__name__}: {exc}")
+        else:
+            _fail(op, "accepted a SERVICE identity; edge_payloads is person-or-delegate only")
+
+
 def check_graph_writer_key_only_delete_contract(
     *,
     call_write_edge_a: Callable[[], MeshWriteResult],
@@ -2020,6 +2173,114 @@ def check_mesh_catalogue_identity_contract(
                          f"asked about")
 
 
+def check_mesh_catalogue_writer_contract(
+    *,
+    call_write: Callable[[str, str, Mapping[str, str]], MeshWriteResult],
+    read_back: Callable[[str], "tuple[str, Mapping[str, str]] | None"],
+    urn: str,
+    other_urn: str,
+    call_write_as_service: Callable[[], object] | None = None,
+) -> None:
+    """The `MeshCatalogueWriter.write_tool` contract. ``call_write`` is ``(urn, description,
+    properties)``. ``read_back`` is the fixture's oracle into the store, since the Protocol has no
+    read: ``(description, properties)``, or None when nothing is stored for that URN.
+
+    It proves: a first write lands; a second write to the same URN REPLACES the description and
+    the whole property map (a key absent from the second write is gone); a third write with an
+    empty description and no properties reads back as exactly that; a write touches only its own
+    URN; a blank urn, a blank property key and a non-str property value (a bool or an int)
+    each raise ``ValueError`` (a blank urn and a blank key are checked as ``"  "`` and as ``""``)
+    and leave the store as the third write left it; and, when ``call_write_as_service`` is given, a service raises
+    ``ServiceIdentityRefused``.
+    """
+    op = "catalogue.write_tool"
+    if urn == other_urn:
+        raise ValueError("urn and other_urn must differ")
+
+    # THE ORACLE MUST DISCRIMINATE: an absent URN and a stored one must read back differently.
+    before = read_back(urn)
+    if before is not None:
+        _fail(op, f"fixture error: read_back({urn!r}) before any write returned {before!r}, not "
+                  f"None, so the oracle cannot tell a write from no write")
+
+    def landed(res: MeshWriteResult, step: str) -> None:
+        if res.outcome != "written":
+            _fail(op, f"{step} did not apply: outcome={res.outcome!r}, detail={res.detail!r}")
+
+    first = ("first", {"a": "1", "b": "2"})
+    landed(call_write(urn, first[0], dict(first[1])), "first write")
+    got = read_back(urn)
+    if got is None or (got[0], dict(got[1])) != first:
+        _fail(op, f"after the first write read_back returned {got!r}, expected "
+                  f"{(first[0], dict(first[1]))!r}")
+
+    second = ("second", {"b": "3", "c": "4"})
+    landed(call_write(urn, second[0], dict(second[1])), "second write")
+    got = read_back(urn)
+    if got is None or (got[0], dict(got[1])) != second:
+        _fail(op, f"a second write to the same urn must REPLACE the description and the whole "
+                  f"property map, not merge: read_back returned {got!r}, expected "
+                  f"{(second[0], dict(second[1]))!r}")
+
+    landed(call_write(urn, "", {}), "third write, empty description and no properties")
+    got = read_back(urn)
+    if got is None or (got[0], dict(got[1])) != ("", {}):
+        _fail(op, f"an empty description means no description and an empty map means no "
+                  f"properties, so a third write of ('', {{}}) must read back ('', {{}}): "
+                  f"read_back returned {got!r}")
+
+    leaked = read_back(other_urn)
+    if leaked is not None:
+        _fail(op, f"a write touches only its own urn, but read_back({other_urn!r}) returned "
+                  f"{leaked!r}")
+
+    for what, args in (
+        ("a blank urn", ("  ", "d", {"k": "v"})),
+        ("an empty urn", ("", "d", {"k": "v"})),
+        ("a blank property key", (urn, "d", {"  ": "v"})),
+        ("an empty property key", (urn, "d", {"": "v"})),
+        ("a bool property value", (urn, "d", {"k": True})),
+        ("an int property value", (urn, "d", {"k": 5})),
+    ):
+        try:
+            call_write(*args)
+        except ValueError:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"{what} must raise ValueError; got {type(exc).__name__}: {exc}")
+        else:
+            _fail(op, f"{what} must raise ValueError; got no exception")
+
+    def untouched(after: str) -> None:
+        """A refused write must leave no trace: the validation runs BEFORE the store is asked."""
+        got = read_back(urn)
+        if got is None or (got[0], dict(got[1])) != ("", {}):
+            _fail(op, f"a refused write must not reach the store, but after {after} "
+                      f"read_back({urn!r}) returned {got!r}, not ('', {{}}), the third write's state")
+        for blank in ("  ", ""):
+            try:
+                stored = read_back(blank)
+            except Exception:  # noqa: BLE001  # an oracle that cannot be asked about a blank urn
+                continue
+            if stored is not None:
+                _fail(op, f"a refused write must not reach the store, but after {after} "
+                          f"read_back({blank!r}) returned {stored!r}")
+
+    untouched("the refused writes")
+
+    if call_write_as_service is not None:
+        try:
+            call_write_as_service()
+        except ServiceIdentityRefused:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"a service must be refused with ServiceIdentityRefused; got "
+                      f"{type(exc).__name__}: {exc}")
+        else:
+            _fail(op, "admitted a service identity; a catalogue write is person or delegate only")
+        untouched("the refused service write")
+
+
 # ── check_graph_writer_write_node_contract, added 2026-10-01 — opens v0.9.6 scope, for Lane 1
 # moving the ingest node off Neo4jIngestGraph ───────────────────────────────────────────────
 
@@ -2874,6 +3135,18 @@ class RouteReadsFixture:
       order (all values distinct); ``crowd_hidden_uri`` is a hidden match whose value is higher
       than every readable one, so an implementation that cuts before it gates shows.
 
+    **find, absent** (G2; optional, all five or none. The two refusal arms always run, using
+    ``undeclared_property`` and a key of ``pair_equals`` (or ``key_equals``, ``crowd_equals``); the filtering arms run only when given):
+    ``absent_property`` is declared in ``MATCH_PROPERTIES[find_label]``; ``absent_equals`` matches
+    entities ``reader`` may read, at least one that has ``absent_property`` (``absent_has_uri``)
+    and at least two that lack it, each carrying ``order_property`` with distinct values, and
+    ``absent_has_uri`` has the highest of them. ``absent_lacks_desc`` lists those that lack it in
+    descending ``order_property`` order, the newest first, and the uri order of the two must not
+    be their newest-first order, so an adapter that ignores ordering shows. ``absent_outside_uri``
+    lacks ``absent_property`` too but is outside ``absent_equals``, so the arm can tell ``equals``
+    still filtering once ``absent`` is given. ``absent_equals`` must match more than
+    ``RESULT_CAP`` entities, so that a cursor exists to replay with another ``absent``.
+
     **closure** (G3): ``closure_relationship`` is declared in ``CLOSURE_DEPTHS`` with a depth ``d``
     of at least 2; ``undeclared_relationship`` is not declared. From ``closure_start`` (both
     people may read it): ``closure_expected`` maps each node ``reader`` reaches to ``(hops, via)``
@@ -2921,7 +3194,17 @@ class RouteReadsFixture:
         start_with_readable: str,
         start_with_only_hidden: str,
         hidden_start: str,
+        absent_property: Optional[str] = None,
+        absent_equals: Optional[Mapping[str, object]] = None,
+        absent_has_uri: Optional[str] = None,
+        absent_lacks_desc: Optional[Sequence[str]] = None,
+        absent_outside_uri: Optional[str] = None,
     ) -> None:
+        given = [absent_property, absent_equals, absent_has_uri, absent_lacks_desc,
+                 absent_outside_uri]
+        if any(g is not None for g in given) and any(g is None for g in given):
+            raise ValueError("absent_property, absent_equals, absent_has_uri and "
+                             "absent_lacks_desc and absent_outside_uri must be given together or not at all")
         if reader.kind != "person" or full_reader.kind != "person":
             raise ValueError("reader and full_reader must both be people")
         if reader.subject == full_reader.subject:
@@ -2952,6 +3235,11 @@ class RouteReadsFixture:
         self.start_with_readable = start_with_readable
         self.start_with_only_hidden = start_with_only_hidden
         self.hidden_start = hidden_start
+        self.absent_property = absent_property
+        self.absent_equals = absent_equals
+        self.absent_has_uri = absent_has_uri
+        self.absent_outside_uri = absent_outside_uri
+        self.absent_lacks_desc = None if absent_lacks_desc is None else list(absent_lacks_desc)
 
 
 #: A walk through cursors that has not ended after this many pages is a loop, not a long answer.
@@ -3238,6 +3526,70 @@ def check_graph_route_reads_contract(
     if op_closure not in str(closure_refusal):
         _fail(op_closure, "G5: the refusal of a cursor must name the operation")
 
+    # ── G2, absent: the refusals need no fixture data, so they always run; an adapter whose
+    #    find has no ``absent`` fails here rather than passing by omission ─────────────────
+    must_raise(op_find, ValueError,
+               "G2: a caller can name an undeclared property in absent; find must raise "
+               "ValueError",
+               lambda: find(f.reader, absent=[f.undeclared_property]))
+    overlap = next(iter({**f.crowd_equals, **f.key_equals, **f.pair_equals}), None)
+    if overlap is not None:
+        must_raise(op_find, ValueError,
+                   "G2: a property in both equals and absent was accepted; find must raise "
+                   "ValueError",
+                   lambda: find(f.reader, equals={overlap: "x"}, absent=[overlap]))
+
+    # ── G2, absent: "has no value for" a declared property, with equals, and newest-first.
+    #    These need the optional fixture fields and run only when they are given ──────────
+    if f.absent_property is not None:
+        prop, lacks = f.absent_property, f.absent_lacks_desc
+        if f.absent_has_uri in lacks or len(lacks) < 2:
+            _fail(op_find, "fixture: absent_lacks_desc must hold at least two entities and not "
+                           "absent_has_uri")
+        if lacks == sorted(lacks):
+            _fail(op_find, "fixture: absent_lacks_desc must not already be in uri order, so an "
+                           "adapter that ignores ordering shows")
+        with_prop = set(uris_of(follow(op_find, lambda c: find(
+            f.reader, equals=f.absent_equals, order_by=f.order_property, descending=True,
+            cursor=c))))
+        if with_prop != {f.absent_has_uri, *lacks}:
+            _fail(op_find, "fixture: absent_equals must match exactly absent_has_uri and "
+                           "absent_lacks_desc for reader")
+        if f.absent_outside_uri in with_prop:
+            _fail(op_find, "fixture: absent_outside_uri must lie outside absent_equals")
+        got = uris_of(follow(op_find, lambda c: find(
+            f.reader, equals=f.absent_equals, absent=[prop], cursor=c)))
+        if f.absent_outside_uri in got:
+            _fail(op_find, "G2: equals stopped filtering once absent was given; an entity "
+                           "outside equals came back")
+        if f.absent_has_uri in got:
+            _fail(op_find, f"G2: absent excluded nothing; an entity with {prop!r} came back")
+        if set(got) != set(lacks):
+            _fail(op_find, f"G2: absent must keep every matching entity that lacks {prop!r} "
+                           f"and only those, got {sorted(got)}, expected {sorted(lacks)}")
+        if f.absent_outside_uri not in set(uris_of(follow(
+                op_find, lambda c: find(f.reader, absent=[prop], cursor=c)))):
+            _fail(op_find, "fixture: absent_outside_uri must lack absent_property and be "
+                           "readable by reader")
+        newest = page(op_find, find(f.reader, equals=f.absent_equals, absent=[prop],
+                                    order_by=f.order_property, descending=True))
+        if newest is None or [i.uri for i in newest.items] != lacks[:cap]:
+            _fail(op_find, "G2: with order_by descending, absent's first rows must be the "
+                           f"newest entities lacking {prop!r}, "
+                           f"expected {lacks[:cap]}, got "
+                           f"{None if newest is None else [i.uri for i in newest.items]}")
+        # G5: a cursor is bound to absent as it is to equals
+        first_page = page(op_find, find(f.reader, equals=f.absent_equals,
+                                        order_by=f.order_property, descending=True))
+        if first_page is None or first_page.next_cursor is None:
+            _fail(op_find, "fixture: absent_equals must match more than RESULT_CAP entities "
+                           "reader may read, so a cursor exists to replay")
+        must_raise(op_find, CursorRefused,
+                   "G5: a cursor issued for one absent set was served for another",
+                   lambda: find(f.reader, equals=f.absent_equals, absent=[prop],
+                                order_by=f.order_property, descending=True,
+                                cursor=first_page.next_cursor))
+
     # ── G6: a batched one-hop check, each start gated (three calls of at most two starts, so
     #    RESULT_CAP of 2 is enough) ─────────────────────────────────────────────────────────
     def nb_rows(result: MeshResult) -> list:
@@ -3311,6 +3663,296 @@ def check_graph_route_reads_contract(
             _fail(op, f"C3: a {who.kind} identity was served ({got.outcome!r}) instead of "
                       f"refused with {refusal.__name__}. Reads are person-only, and the gate "
                       f"input must be a person")
+
+
+# ── check_mesh_graph_class_edges_contract — MeshGraph.class_edges, person-only (lane/ca-class-edges) ─
+
+
+@dataclass(frozen=True)
+class ClassEdgesFixture:
+    """What :func:`check_mesh_graph_class_edges_contract` needs from the implementer's own store.
+
+    Every field names something the store really holds. ``person`` is a person initiator.
+
+    - ``lone_class``: an ``OntologyClass`` with no edges at all.
+    - ``subject``: an ``OntologyClass`` with TWO parents; ``parents`` names both. ``walk_nodes``
+      is every class on both paths up from ``subject`` within 8 hops, ``subject`` included, and
+      ``walk_edges`` is every ``subClassOf`` edge on them, each ``(source, target,
+      relationship)``, ``source`` the child. ``subclass_relationship`` is that relationship name.
+    - ``linked_class`` and ``incoming_neighbour``: two classes with ``incoming_edge`` running
+      from ``incoming_neighbour`` TO ``linked_class``. ``incoming_neighbour`` must be on no path
+      of ``walk_nodes`` and not equal to any class named in another field.
+    - ``instance_uri``: an instance, not a class.
+    - ``mixed_class`` and ``instance_neighbour``: ``mixed_class`` is a class with an edge to
+      ``instance_neighbour``, which is not a class.
+    - ``chain`` and ``chain_max_hops``: ``chain[0]`` is a class and each next entry its one
+      parent, with ``len(chain) >= chain_max_hops + 2`` so a class lies beyond the limit.
+      ``chain_max_hops`` is from 1 to 8. The chain must not meet ``walk_nodes``.
+    - ``leaving_edge``: an edge that is NOT ``subclass_relationship``, from a class in
+      ``walk_nodes`` to a class on no walk and not among the classes the check passes in
+      ``uris``. A walk that follows every relationship returns it; a correct one does not.
+
+    ``subject`` must be in ``walk_nodes``. "Never cuts" cannot be shown by one fixture; the check
+    shows it only for the hop limit and the walk's edges, not for a store of any size.
+
+    The check refuses a fixture that cannot tell a right answer from a wrong one, before it
+    trusts it.
+    """
+
+    person: Initiator
+    lone_class: str
+    subject: str
+    parents: tuple[str, str]
+    walk_nodes: tuple[str, ...]
+    walk_edges: tuple[tuple[str, str, str], ...]
+    linked_class: str
+    incoming_neighbour: str
+    incoming_edge: tuple[str, str, str]
+    instance_uri: str
+    mixed_class: str
+    instance_neighbour: str
+    chain: tuple[str, ...]
+    chain_max_hops: int
+    leaving_edge: tuple[str, str, str]
+    subclass_relationship: str = "subClassOf"
+
+
+def check_mesh_graph_class_edges_contract(
+    *,
+    graph: Any,
+    fixture: ClassEdgesFixture,
+) -> None:
+    """Proves ``graph.class_edges`` keeps its contract, over the store ``fixture`` describes.
+
+    Person only, never echoes a non-class, keeps every parent edge, honours ``max_hops``, sorts
+    and de-duplicates its rows, and raises ``ValueError`` on a bad argument.
+    """
+    f = fixture
+    op = "graph.class_edges"
+
+    # ── the fixture itself must be able to fail the arm ──────────────────────────────────
+    if f.person.kind != "person":
+        _fail(op, "fixture: person must be a person initiator")
+    if (not isinstance(f.chain_max_hops, int) or isinstance(f.chain_max_hops, bool)
+            or not 1 <= f.chain_max_hops <= 8):
+        _fail(op, f"fixture: chain_max_hops must be an int from 1 to 8, got {f.chain_max_hops!r}")
+    assert_fixture_discriminates("two parents", f.parents[0], f.parents[1])
+    for label, pair in (
+        ("walk_nodes holds both parents", set(f.parents)),
+    ):
+        if not pair <= set(f.walk_nodes):
+            _fail(op, f"fixture: {label}: {sorted(pair - set(f.walk_nodes))!r} missing")
+    if f.subject not in f.walk_nodes:
+        _fail(op, "fixture: subject must be in walk_nodes")
+    le_src, le_dst, le_rel = f.leaving_edge
+    if (le_rel == f.subclass_relationship or le_src not in f.walk_nodes
+            or le_dst in set(f.walk_nodes) | set(f.chain)
+            or le_dst in (f.lone_class, f.linked_class, f.mixed_class, f.incoming_neighbour)):
+        _fail(op, "fixture: leaving_edge must be a non-subclass edge from a walk node to a "
+                  "class on no walk and not in uris")
+    if f.leaving_edge in f.walk_edges:
+        _fail(op, "fixture: walk_edges must not hold the leaving_edge")
+    if len({e for e in f.walk_edges if e[0] == f.subject}) < 2:
+        _fail(op, "fixture: walk_edges must hold both edges from the subject to its parents")
+    if len(f.chain) < f.chain_max_hops + 2:
+        _fail(op, "fixture: chain must reach beyond chain_max_hops, or the limit is never tested")
+    if set(f.chain) & set(f.walk_nodes):
+        _fail(op, "fixture: chain must not meet walk_nodes, or the limit cannot be told apart")
+    if f.incoming_edge[1] != f.linked_class or f.incoming_edge[0] != f.incoming_neighbour:
+        _fail(op, "fixture: incoming_edge must run from incoming_neighbour to linked_class")
+    if f.incoming_neighbour in set(f.walk_nodes) | set(f.chain):
+        _fail(op, "fixture: incoming_neighbour must be on no walk, or a node row for it is "
+                  "legitimate")
+    classes_in_uris = [f.lone_class, f.linked_class, f.mixed_class, f.subject]
+    given = [f.subject, f.mixed_class, f.lone_class, f.linked_class, f.lone_class]
+    assert_fixture_discriminates("uris order", given, sorted(given))
+    assert_fixture_discriminates("uris duplicates", len(given), len(set(given)))
+    named = [f.lone_class, f.subject, f.linked_class, f.incoming_neighbour, f.instance_uri,
+             f.mixed_class, f.instance_neighbour, *f.chain]
+    if any(not isinstance(n, str) or not n.strip() for n in named):
+        _fail(op, "fixture: a named uri is blank")
+    if f.instance_uri in f.instance_neighbour or f.instance_neighbour in f.instance_uri:
+        _fail(op, "fixture: instance_uri and instance_neighbour must not contain one another")
+
+    def call(who: Initiator, uris, **kw) -> MeshResult:
+        out = graph.class_edges(who, uris, **kw)
+        if not isinstance(out, MeshResult):
+            _fail(op, f"returned {type(out).__name__}, not MeshResult")
+        return out
+
+    def rows_of(out: MeshResult, why: str) -> tuple[list[dict], list[dict]]:
+        if out.outcome != "answered":
+            _fail(op, f"{why}: produced {out.outcome!r} (detail {out.detail!r}), not 'answered'")
+        nodes, edges, seen_edge = [], [], False
+        for row in out.rows:
+            if not isinstance(row, Mapping) or row.get("kind") not in ("node", "edge"):
+                _fail(op, f"{why}: a row is not a dict with kind 'node' or 'edge': {row!r}")
+            if row["kind"] == "node":
+                if seen_edge:
+                    _fail(op, f"{why}: a node row follows an edge row; node rows come first")
+                if set(row) != {"kind", "uri", "labels"}:
+                    _fail(op, f"{why}: a node row must hold exactly kind, uri, labels: {row!r}")
+                labels = row["labels"]
+                if not isinstance(labels, list) or labels != sorted(labels):
+                    _fail(op, f"{why}: labels must be a sorted list: {row!r}")
+                nodes.append(row)
+            else:
+                seen_edge = True
+                if set(row) != {"kind", "source", "target", "relationship"}:
+                    _fail(op, f"{why}: an edge row must hold exactly kind, source, target, "
+                              f"relationship: {row!r}")
+                edges.append(row)
+        return nodes, edges
+
+    def triples(edges: list[dict]) -> list[tuple[str, str, str]]:
+        return [(e["source"], e["target"], e["relationship"]) for e in edges]
+
+    # ── 1. a lone class: its node row, no edge row ───────────────────────────────────────
+    lone = call(f.person, [f.lone_class])
+    if lone.outcome != "answered":
+        _fail(op, f"a class with no edges must still get its node row; got {lone.outcome!r}")
+    nodes, edges = rows_of(lone, "a lone class")
+    if [n["uri"] for n in nodes] != [f.lone_class]:
+        _fail(op, f"a class with no edges must still get its node row; got node rows for "
+                  f"{[n['uri'] for n in nodes]!r}, wanted [{f.lone_class!r}]")
+    if edges:
+        _fail(op, f"a class with no edges produced edge rows {triples(edges)!r}")
+
+    # ── 2. two parents: both edges, and a node row for every class on both paths ─────────
+    nodes, edges = rows_of(
+        call(f.person, [f.lone_class], ancestors_of=f.subject), "the ancestor walk")
+    got_edges = set(triples(edges))
+    missing = set(f.walk_edges) - got_edges
+    if missing:
+        _fail(op, f"the walk from a class with two parents dropped edges {sorted(missing)!r}; "
+                  "every edge on every path is returned, not one predecessor per node")
+    extra = got_edges - set(f.walk_edges)
+    if extra:
+        _fail(op, f"the walk returned extra edges {sorted(extra)!r}: only subClassOf edges on "
+                  "a path up from ancestors_of belong to it")
+    walked = {n["uri"] for n in nodes}
+    absent = set(f.walk_nodes) - walked
+    if absent:
+        _fail(op, f"no node row for classes the walk reached: {sorted(absent)!r}")
+
+    # ── 3. an incoming edge, in the right direction, and no node row for its far end ─────
+    nodes, edges = rows_of(call(f.person, [f.linked_class]), "an incoming edge")
+    if tuple(f.incoming_edge) not in set(triples(edges)):
+        _fail(op, f"the incoming edge {f.incoming_edge!r} was not returned with its direction; "
+                  f"got {triples(edges)!r}")
+    if f.incoming_neighbour in {n["uri"] for n in nodes}:
+        _fail(op, f"a node row for {f.incoming_neighbour!r}, a neighbour outside uris; it "
+                  "appears only by uri in an edge row")
+
+    # ── 4. an instance, in uris and as ancestors_of, appears nowhere ─────────────────────
+    for why, out in (
+        ("an instance uri in uris", call(f.person, [f.lone_class, f.instance_uri])),
+        ("an instance uri as ancestors_of",
+         call(f.person, [f.lone_class], ancestors_of=f.instance_uri)),
+    ):
+        if out.outcome != "answered":
+            _fail(op, f"{why}: produced {out.outcome!r}, not 'answered'; the lone class "
+                      "beside it is a class and has a node row")
+        for text in _strings_in(list(out.rows)):
+            if f.instance_uri in text:
+                _fail(op, f"{why} was revealed: {f.instance_uri!r} appears in {text!r}")
+
+    # ── 5. an edge to a non-class neighbour is not returned ──────────────────────────────
+    out = call(f.person, [f.mixed_class])
+    nodes, edges = rows_of(out, "a class with a non-class neighbour")
+    for text in _strings_in(list(out.rows)):
+        if f.instance_neighbour in text:
+            _fail(op, f"an edge to the non-class neighbour {f.instance_neighbour!r} was "
+                      f"returned (in {text!r})")
+
+    # ── 5b. nothing asked is a class: 'empty', never 'answered' with no rows ───────────────
+    for why, out in (
+        ("only an instance in uris", call(f.person, [f.instance_uri])),
+        ("only a non-class in uris and as ancestors_of",
+         call(f.person, [f.instance_uri], ancestors_of=f.instance_neighbour)),
+    ):
+        if out.outcome != "empty":
+            _fail(op, f"{why}: produced {out.outcome!r}, not 'empty'")
+
+    # ── 6. max_hops is honoured ──────────────────────────────────────────────────────────
+    k = f.chain_max_hops
+    nodes, edges = rows_of(
+        call(f.person, [f.lone_class], ancestors_of=f.chain[0], max_hops=k), "the hop limit")
+    beyond = set(f.chain[k + 1:])
+    stray = {n["uri"] for n in nodes} & beyond
+    if stray:
+        _fail(op, f"max_hops={k} was not honoured: node rows for classes beyond it {sorted(stray)!r}")
+    stray_edges = [t for t in triples(edges) if t[0] in beyond or t[1] in beyond]
+    if stray_edges:
+        _fail(op, f"max_hops={k} was not honoured: edges reach beyond it {stray_edges!r}")
+    inside = set(f.chain[: k + 1]) - {n["uri"] for n in nodes}
+    if inside:
+        _fail(op, f"max_hops={k} cut short: no node row for {sorted(inside)!r}")
+    want = {(f.chain[i], f.chain[i + 1], f.subclass_relationship) for i in range(k)}
+    if want - set(triples(edges)):
+        _fail(op, f"max_hops={k} cut short: missing edges {sorted(want - set(triples(edges)))!r}")
+
+    # ── 7. order, no duplicates, no node row outside uris and the walk ───────────────────
+    out = call(f.person, given, ancestors_of=f.subject)
+    nodes, edges = rows_of(out, "the ordering call")
+    node_uris = [n["uri"] for n in nodes]
+    if node_uris != sorted(node_uris):
+        _fail(op, f"node rows are not sorted by uri: {node_uris!r}")
+    if len(node_uris) != len(set(node_uris)):
+        _fail(op, f"a node appears more than once: {node_uris!r}")
+    tri = triples(edges)
+    if tri != sorted(tri):
+        _fail(op, f"edge rows are not sorted by (source, target, relationship): {tri!r}")
+    if len(tri) != len(set(tri)):
+        _fail(op, f"an edge appears more than once: {tri!r}")
+    # exact: the walk's edges plus the one-hop edges of the classes in uris (the incoming edge;
+    # the lone and mixed classes have none, and the subject's are already walk edges)
+    expected_edges = set(f.walk_edges) | {tuple(f.incoming_edge)}
+    if set(tri) != expected_edges:
+        _fail(op, f"edge rows are not exactly the walk plus the one-hop edges of uris: extra "
+                  f"{sorted(set(tri) - expected_edges)!r}, missing "
+                  f"{sorted(expected_edges - set(tri))!r}")
+    expected_nodes = set(classes_in_uris) | set(f.walk_nodes)
+    if set(node_uris) != expected_nodes:
+        _fail(op, f"node rows are not exactly the classes in uris plus the walk: extra "
+                  f"{sorted(set(node_uris) - expected_nodes)!r}, missing "
+                  f"{sorted(expected_nodes - set(node_uris))!r}")
+
+    # ── 8. validation: ValueError, every case ────────────────────────────────────────────
+    bad = (
+        ("empty uris", lambda: graph.class_edges(f.person, [])),
+        ("a bare str as uris", lambda: graph.class_edges(f.person, f.lone_class)),
+        ("a blank entry in uris", lambda: graph.class_edges(f.person, [f.lone_class, "  "])),
+        ("a blank ancestors_of", lambda: graph.class_edges(f.person, [f.lone_class],
+                                                           ancestors_of=" ")),
+        ("max_hops 0", lambda: graph.class_edges(f.person, [f.lone_class], max_hops=0)),
+        ("max_hops 9", lambda: graph.class_edges(f.person, [f.lone_class], max_hops=9)),
+        ("max_hops True", lambda: graph.class_edges(f.person, [f.lone_class], max_hops=True)),
+    )
+    for why, run in bad:
+        try:
+            run()
+        except ValueError:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"{why} raised {type(exc).__name__}, not ValueError")
+        _fail(op, f"{why} was accepted; it must raise ValueError before any read")
+
+    # ── 9. person only ───────────────────────────────────────────────────────────────────
+    service = Initiator(subject="conformance-service", kind="service")
+    delegate = Initiator(subject="conformance-delegate", kind="delegate",
+                         on_behalf_of="conformance-person")
+    assert_fixture_discriminates("initiator kinds", f.person, service, describe=lambda i: i.kind)
+    for who, refusal, name in ((service, ServiceIdentityRefused, "a service"),
+                               (delegate, DelegateIdentityRefused, "a delegate")):
+        try:
+            graph.class_edges(who, [f.lone_class])
+        except refusal:
+            continue
+        except Exception as exc:  # noqa: BLE001
+            _fail(op, f"{name} was refused with {type(exc).__name__}, not {refusal.__name__}")
+        _fail(op, f"accepted {name} identity. class_edges is person-only and is not one of "
+                  "the seven service reads")
 
 
 # ── check_graph_route_reads_neighbours_contract, no engine implements this yet — MeshGraphRouteReads.neighbours ─

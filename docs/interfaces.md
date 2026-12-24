@@ -151,7 +151,7 @@ Why a service may make them: the answer does not depend on who asks. They read
 service-identity callers fill process-wide caches that every caller shares, so a
 person argument there would be decorative. **Every other read stays person-only**
 (`data_assets_for`, `edge`, `path`, `operable_subjects`, `verbs_for`,
-`is_safety_critical`, and every read on the other interfaces), and writes stay
+`is_safety_critical`, `class_edges`, and every read on the other interfaces), and writes stay
 `require_person_or_delegate`.
 
 ---
@@ -275,6 +275,7 @@ would mint a surface whose only caller does not exist.
 | `ancestors_batch(initiator, iris, *, max_hops)` † | The `subClassOf` chain for many IRIs in one read. Rows `{"iri", "chain"}`; a non-class IRI yields no row; empty `iris` is a `ValueError`. Added 2026-12-18 |
 | `not_offered(initiator)` † | Verb IRIs registered with `offered = false`, rows `{"verb_iri"}`. `empty` means nothing is withheld; `failed`/`unreachable` means unread and the caller offers everything. Added 2026-12-18 |
 | `labels_for(initiator, uris)` † | Labels of `OntologyClass` nodes, rows `{"uri", "label"}`; a non-class URI or an unlabelled class yields no row; empty `uris` is a `ValueError`. Added 2026-12-18 |
+| `class_edges(initiator, uris, *, ancestors_of=None, max_hops=8)` | The class map's nodes and edges in one read. **Person only**, not a service read. Rows tagged `kind`: `node` and `edge`; see the subsection below |
 | `is_safety_critical(initiator, *, mpn, domain)` | Is this part number safety-critical in this domain? Added 0.9.13, TYPE-ONLY — no implementation, no producer wired |
 | `store_answers()` | Does the store itself answer right now? No `initiator` — a liveness probe of the infrastructure, not a read on anyone's behalf. `answered` with one acknowledgement row, or `unreachable`. Added 0.9.30, corrected 0.9.31 |
 | `close()` | Best-effort shutdown of whatever connection this instance holds. No `initiator`, returns `None` — a lifecycle action, not a read. Added 0.9.30 |
@@ -305,6 +306,34 @@ Two dispositions worth knowing as a caller:
 - **`ancestors` refuses rather than degrading.** A failed ancestor walk silently
   narrows verb compatibility, and a degraded answer there is indistinguishable
   from a considered one.
+
+#### `class_edges` — the class map in one read
+
+Person only (`initiator.require_person("graph.class_edges")`). It is **not** in `MESH_GRAPH_SERVICE_READS`;
+widening that list of seven needs a ruling. Rows are dicts, each with a `kind`:
+
+- `{"kind": "node", "uri", "labels"}` for every `OntologyClass` among `uris`, for `ancestors_of` if it is
+  a class, and for every class the ancestor walk reaches. A class with no edges still gets one. `labels`
+  are the store labels, sorted.
+- `{"kind": "edge", "source", "target", "relationship"}` for every edge between a class in `uris` and an
+  `OntologyClass` neighbour, in either direction and of any type, and for every `subClassOf` edge on every
+  path of the walk from `ancestors_of` up to `max_hops` (1 to 8). A class with two parents keeps both.
+
+A neighbour outside `uris` gets no node row, only a uri in an edge row. Node rows come first, sorted by uri,
+then edge rows, sorted by (source, target, relationship), with no duplicates. A non-class uri is never
+echoed, and an edge to a non-class neighbour is not returned. The read applies no per-class view gate; a
+caller that shows the rows to a person applies its own. It never cuts: there is no row limit. Empty `uris`,
+a bare `str`, a blank entry, a blank `ancestors_of` or a bad `max_hops` is a `ValueError` before any read.
+Conformance: `check_mesh_graph_class_edges_contract` with a `ClassEdgesFixture`.
+
+It refuses rather than degrading, as `ancestors` does:
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | at least one row was found | one or more, node rows then edge rows | none |
+| `empty` | asked, and nothing in uris or ancestors_of is a class | none | none |
+| `failed` | the read was asked and raised | none | required |
+| `unreachable` | the store did not answer | none | required |
 
 #### Worked examples (surveyed 2026-10-07): none exist yet — stated honestly rather than omitted
 
@@ -899,6 +928,30 @@ Conformance: `check_mesh_catalogue_entitlement_contract` (run once per method),
 `check_mesh_catalogue_lineage_edges_contract`, `check_mesh_catalogue_truncation_contract` and
 `check_mesh_catalogue_identity_contract`.
 
+### `MeshCatalogueWriter` — a catalogue write for a tool's properties, added 2026-12-22
+
+A sibling of `MeshCatalogue`, not a method on it: the read Protocols stay read-only. The
+invincible-agent registrar calls it at registration to write a tool's properties. One method:
+
+    write_tool(initiator, *, urn, description="", properties={}) -> MeshWriteResult
+
+- **Identity.** Person or delegate only. A service raises `ServiceIdentityRefused`.
+- **Upsert by URN, and it replaces.** A second write to the same `urn` replaces the description and
+  the whole property map. A key present in the first write and absent from the second is gone. It
+  never merges. An empty `description` means no description. The DataHub implementation maps this to
+  one properties aspect on the tool's model entity.
+- **Validation.** `ValueError`, before the store is asked: blank `urn`, a blank property key, or a
+  property value that is not a `str` (a bool or an int is refused, not coerced).
+- **No lookup.** It does not check that the URN names a known tool or class.
+
+| outcome | when | detail |
+| --- | --- | --- |
+| `written` | the catalogue accepted the write | none |
+| `failed` | the catalogue was asked and raised or answered with an error | required |
+| `unreachable` | the catalogue could not be asked, or a gateway answered 502, 503 or 504 | required |
+
+Conformance: `check_mesh_catalogue_writer_contract`. There is no remote client yet.
+
 ---
 
 ## 4a. The write half
@@ -984,9 +1037,10 @@ constant a reader re-derives to compare against.
 
 | Protocol | Operation(s) | Notes |
 | --- | --- | --- |
-| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)` | **Amended four times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open. |
+| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `edge_payloads(initiator, *, identity_filter, fields)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)` | **Amended five times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open; `edge_payloads` joined 2026-12-22. |
 | `MeshVectorsWriter` | `write(initiator, *, collection, id, text, domains=(), vector_required=True)`; `write_with_payload(initiator, *, collection, id, text, payload, domains=(), vector_required=True)`; `relocate(initiator, *, collection, id, vector)`; `delete(initiator, *, collection, id)`; `has(initiator, *, collection, id)` | **Two methods on purpose for `write`/`relocate`.** `write` embeds `text` via the injected `Embedder`; `relocate` takes a precomputed vector for migration/backfill only. One method accepting either would make "supply your own vector" a normal-looking parameter on the everyday path. `write_with_payload` joined 2026-12-14: it stores a payload with the object, and each write replaces the whole object. `delete` joined 2026-09-30; `has` joined 2026-10-07, opening v0.9.9 scope, giving this Protocol write/has/delete parity with `MeshGraphWriter`'s trio **in shape**, not in name — see `MeshVectorsWriter`'s own docstring for why it keeps `has` rather than adopting `has_node`'s `_node` suffix: it has no node/edge distinction on the same class to disambiguate against. |
 | `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)`; `append(initiator, *, graph, iri, triples)`; `replace_properties(initiator, *, graph, iri, predicates, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. `append` and `replace_properties` joined 2026-12-18. |
+| `MeshCatalogueWriter` | `write_tool(initiator, *, urn, description="", properties={})` | Joined 2026-12-22. Upsert by URN; a second write **replaces** the description and the whole property map, never merges. Person or delegate only. |
 
 #### `append`, `replace_properties`, and a service that holds a capability, ruled 2026-12-18
 
@@ -1077,6 +1131,30 @@ no longer agreeing on identity; **two rows** means the delete reported
 trust from a reported outcome alone, now caught on the delete path. No gap
 remains disclosed here: `delete_edges` now has its own "verify the mutation
 applied" arm, the same discipline `write_edge` has above it.
+
+#### `MeshGraphWriter.edge_payloads`, joined 2026-12-22
+
+The registrar reads back the predicate edge it has just written, matching on all four identity
+fields, and needs three payload properties (`endpoint_url`, `provider`, `timeout_s`). `has_edges`
+rows carry only identity, so this is a new method, not a new argument on `has_edges`. It sits on
+the writer so it sees the writer's own writes. Person or delegate only; a service raises
+`ServiceIdentityRefused`.
+
+`edge_payloads(initiator, *, identity_filter, fields)`. `fields` must be non-empty, with no blank
+entry and no duplicate, and a bare `str` is refused: each is a `ValueError`, raised before the
+store is asked. One row per matching edge, ordered by `(subject, verb, object, key)`:
+`{"subject", "verb", "object", "key", "payload"}`. `payload` holds only the requested fields the
+edge carries, as stored. A requested field the edge lacks is absent, not `None`.
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| `answered` | one or more edges match | one or more, each a dict of `subject`, `verb`, `object`, `key` and `payload` | none |
+| `empty` | the store was asked and no edge matches | none | none |
+| `failed` | the store was asked and raised or answered with an error | none | required |
+| `unreachable` | the store could not be asked | none | required |
+
+Conformance: `check_graph_writer_edge_payloads_contract`. An implementation without the method
+stops passing `isinstance(x, MeshGraphWriter)`.
 
 #### Worked examples, the store actually in production (surveyed 2026-10-07)
 
@@ -1893,9 +1971,11 @@ never permission: each page is gated when it is read, and a cursor never contain
 initiator may not read. `RoutePage(items, cap, cut_short_by, next_cursor)` carries a cursor if and
 only if it was cut short.
 
-`find(initiator, *, label, equals={}, order_by=None, descending=False, cursor=None)`: identities
-whose properties equal every pair in `equals` (declared properties only; anything else is a
-`ValueError`), ordered by `order_by` (declared only; ties by uri; entities lacking the property
+`find(initiator, *, label, equals={}, absent=(), order_by=None, descending=False, cursor=None)`:
+identities whose properties equal every pair in `equals` and have no value for each property
+named in `absent` (declared properties only; anything else is a `ValueError`, as is a name in both
+`equals` and `absent`, a blank name, or a bare `str` for `absent`; `absent` is `IS NULL`, so a null
+property and a missing one are the same; an empty `absent` is no filter), ordered by `order_by` (declared only; ties by uri; entities lacking the property
 last), the gate before the ordering and the cap:
 
 | outcome | when | rows | detail |

@@ -77,12 +77,20 @@ HN, BEHIND = "urn:n:h", "urn:n:behind"
 # has_neighbours over OWNS
 P1, Q1, P2, HP, HS = "urn:p:1", "urn:p:q1", "urn:p:2", "urn:p:h2", "urn:p:hs"
 
+# uri order of G_NEW and G_OLD is the opposite of their newest-first order
+G_HAS, G_NEW, G_OLD = "urn:i:g-has", "urn:i:g-z-new", "urn:i:g-a-old"
+G_OUT = "urn:i:g-outside"
 ENTITIES = {
     V: (ITEM, {"key": "K1", "color": "red", "tag": "v", "rank": 5}),
     H: (ITEM, {"key": "K2", "color": "red", "tag": "h", "rank": 6}),
     **{u: (ITEM, {"key": f"C{n}", "color": "blue", "tag": "c", "rank": 10 * n})
        for n, u in enumerate(CROWD, 1)},
     CH: (ITEM, {"key": "CH", "color": "blue", "tag": "c", "rank": 99}),
+    # absent: G_HAS has a tag and the newest rank; G_NEW and G_OLD lack one (G_NIL's is None)
+    G_HAS: (ITEM, {"key": "G0", "color": "green", "tag": "t", "rank": 80}),
+    G_NEW: (ITEM, {"key": "G1", "color": "green", "rank": 70}),
+    G_OLD: (ITEM, {"key": "G2", "color": "green", "tag": None, "rank": 60}),
+    G_OUT: (ITEM, {"key": "G3", "color": "yellow", "rank": 55}),  # lacks a tag, not green
     **{u: (NODE, {}) for u in (S, A1, A2, CN, DN, EN, HN, BEHIND)},
     **{u: (PARTY, {}) for u in (P1, Q1, P2, HP, HS)},
 }
@@ -107,6 +115,8 @@ def _fixture(**over) -> RouteReadsFixture:
         closure_hidden=HN, closure_behind_hidden=BEHIND, closure_beyond_depth=EN,
         neighbour_relationship="OWNS", start_with_readable=P1, start_with_only_hidden=P2,
         hidden_start=HS,
+        absent_property="tag", absent_equals={"color": "green"}, absent_has_uri=G_HAS,
+        absent_lacks_desc=[G_NEW, G_OLD], absent_outside_uri=G_OUT,
     )
     args.update(over)
     return RouteReadsFixture(**args)
@@ -189,14 +199,21 @@ class _R:
                                     next_cursor=nxt))
 
     # ── find ──
-    def _matches(self, label: str, equals) -> list[str]:
+    def _matches(self, label: str, equals, absent=()) -> list[str]:
         return [u for u, (lab, props) in ENTITIES.items()
-                if lab == label and all(k in props and props[k] == v for k, v in equals.items())]
+                if lab == label and all(k in props and props[k] == v for k, v in equals.items())
+                and all(props.get(k) is None for k in absent)]
 
-    def _check_find_args(self, label, equals, order_by) -> None:
-        for key in equals:
+    def _check_find_args(self, label, equals, order_by, absent=()) -> None:
+        if isinstance(absent, str):
+            raise ValueError("absent must be a sequence of property names, not one str")
+        for key in (*equals, *absent):
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("absent names a blank property")
             if key not in self.MATCH_PROPERTIES.get(label, ()):
                 raise ValueError(f"{key!r} is not a property of {label!r} that find may match on")
+        if set(equals) & set(absent):
+            raise ValueError(f"{sorted(set(equals) & set(absent))} is in both equals and absent")
         if order_by is not None and order_by not in self.ORDER_PROPERTIES.get(label, ()):
             raise ValueError(f"{order_by!r} is not a property of {label!r} that find may order by")
 
@@ -210,13 +227,16 @@ class _R:
         have.sort(key=lambda u: ENTITIES[u][1][order_by], reverse=descending)
         return have + lack
 
-    def find(self, initiator, *, label, equals=MappingProxyType({}), order_by=None,
+    def _query(self, label, equals, absent, order_by, descending) -> tuple:
+        return (label, tuple(sorted(equals.items())), tuple(sorted(absent)), order_by, descending)
+
+    def find(self, initiator, *, label, equals=MappingProxyType({}), absent=(), order_by=None,
              descending=False, cursor=None):
         self._person(initiator, FIND)
-        self._check_find_args(label, equals, order_by)
-        query = (label, tuple(sorted(equals.items())), order_by, descending)
+        self._check_find_args(label, equals, order_by, absent)
+        query = self._query(label, equals, absent, order_by, descending)
         offset = self._resume(initiator, FIND, query, cursor)
-        matched = self._matches(label, equals)
+        matched = self._matches(label, equals, absent)
         passed = self._gate(initiator, FIND, matched)
         ordered = self._order(passed, order_by, descending)
         return self._page(initiator, FIND, query,
@@ -344,7 +364,7 @@ def test_find_and_closure_take_no_depth_so_a_caller_cannot_pass_one():
     assert set(inspect.signature(MeshGraphRouteReads.closure).parameters) == {
         "self", "initiator", "from_identity", "relationship", "cursor"}
     assert set(inspect.signature(MeshGraphRouteReads.find).parameters) == {
-        "self", "initiator", "label", "equals", "order_by", "descending", "cursor"}
+        "self", "initiator", "label", "equals", "absent", "order_by", "descending", "cursor"}
     assert set(inspect.signature(MeshGraphRouteReads.has_neighbours).parameters) == {
         "self", "initiator", "from_identities", "relationship", "to_label"}
 
@@ -585,31 +605,86 @@ class HiddenOnlyAnswersUnlikeNothing(_R):
 
 @defect(_pre(FIND) + r"G1: a lookup by a declared key must return that entity alone")
 class KeyLookupIgnoresTheKey(_R):
-    def _matches(self, label, equals):
+    def _matches(self, label, equals, absent=()):
         if set(equals) == {"key"}:
             equals = {}
-        return super()._matches(label, equals)
+        return super()._matches(label, equals, absent)
 
 
 # G2 / G4: only declared properties
 
 @defect(_pre(FIND) + r"G2: a caller can match on a property the implementation did not declare")
 class AcceptsAnUndeclaredMatchProperty(_R):
-    def _check_find_args(self, label, equals, order_by):
-        super()._check_find_args(label, {}, order_by)
+    def _check_find_args(self, label, equals, order_by, absent=()):
+        super()._check_find_args(label, {}, order_by, absent)
 
 
 @defect(_pre(FIND) + r"G2: .*got KeyError")
 class UndeclaredMatchPropertyRaisesTheWrongThing(_R):
-    def _check_find_args(self, label, equals, order_by):
+    def _check_find_args(self, label, equals, order_by, absent=()):
         if any(k not in self.MATCH_PROPERTIES[label] for k in equals):
             raise KeyError("no such property")
 
 
 @defect(_pre(FIND) + r"G4: a caller can order by a property the implementation did not declare")
 class AcceptsAnUndeclaredOrderProperty(_R):
-    def _check_find_args(self, label, equals, order_by):
-        super()._check_find_args(label, equals, None)  # "secret" is on no entity: uri order
+    def _check_find_args(self, label, equals, order_by, absent=()):
+        super()._check_find_args(label, equals, None, absent)  # "secret" is on no entity: uri order
+
+
+# G2, absent: "has no value for" a declared property
+
+@defect(_pre(FIND) + r"G2: absent excluded nothing")
+class AbsentIgnored(_R):
+    def _matches(self, label, equals, absent=()):
+        return super()._matches(label, equals)
+
+
+@defect(_pre(FIND) + r"G2: a property in both equals and absent was accepted")
+class AbsentOverlapWithEqualsAccepted(_R):
+    def _check_find_args(self, label, equals, order_by, absent=()):
+        super()._check_find_args(label, equals, order_by, tuple(k for k in absent if k not in equals))
+
+
+@defect(_pre(FIND) + r"G2: a caller can name an undeclared property in absent")
+class AbsentUnknownPropertyAccepted(_R):
+    def _check_find_args(self, label, equals, order_by, absent=()):
+        super()._check_find_args(label, equals, order_by,
+                                 tuple(k for k in absent if k in self.MATCH_PROPERTIES[label]))
+
+
+@defect(_pre(FIND) + r"G2: absent must keep every matching entity that lacks")
+class AbsentAppliedAfterTheCap(_R):
+    """Cuts the ordered matches to the cap, then drops what has the property."""
+    def find(self, initiator, *, label, equals=MappingProxyType({}), absent=(), **kw):
+        self._check_find_args(label, equals, kw.get("order_by"), absent)
+        got = super().find(initiator, label=label, equals=equals, **kw)
+        if got.outcome != "answered" or not absent:
+            return got
+        keep = [i for i in got.rows[0].items if ENTITIES[i.uri][1].get(absent[0]) is None]
+        return _find_answer(*[i.uri for i in keep]) if keep else MeshResult.empty()
+
+
+@defect(_pre(FIND) + r"G2: equals stopped filtering once absent was given")
+class AbsentDropsEquals(_R):
+    def _matches(self, label, equals, absent=()):
+        return super()._matches(label, {} if absent else equals, absent)
+
+
+@defect(_pre(FIND) + r"G2: with order_by descending, absent's first rows")
+class AbsentIgnoresDescending(_R):
+    def find(self, initiator, *, absent=(), **kw):
+        self._abs = bool(absent)
+        return super().find(initiator, absent=absent, **kw)
+
+    def _order(self, uris, order_by, descending):
+        return super()._order(uris, order_by, False if getattr(self, "_abs", False) else descending)
+
+
+@defect(_pre(FIND) + r"G5: a cursor issued for one absent set was served for another")
+class CursorNotBoundToAbsent(_R):
+    def _query(self, label, equals, absent, order_by, descending):
+        return super()._query(label, equals, (), order_by, descending)
 
 
 # G4: order, then the cap, with the gate before both
@@ -624,13 +699,13 @@ class OrderByIgnored(_R):
 
 @defect(_pre(FIND) + r"G4: the gate must run before ordering and the cap")
 class CapAppliedBeforeTheGate(_R):
-    def find(self, initiator, *, label, equals=MappingProxyType({}), order_by=None,
+    def find(self, initiator, *, label, equals=MappingProxyType({}), absent=(), order_by=None,
              descending=False, cursor=None):
         self._person(initiator, FIND)
-        self._check_find_args(label, equals, order_by)
-        query = (label, tuple(sorted(equals.items())), order_by, descending)
+        self._check_find_args(label, equals, order_by, absent)
+        query = (label, tuple(sorted(equals.items())), tuple(sorted(absent)), order_by, descending)
         offset = self._resume(initiator, FIND, query, cursor)
-        cut = self._order(self._matches(label, equals), order_by, descending)[: self.RESULT_CAP]
+        cut = self._order(self._matches(label, equals, absent), order_by, descending)[: self.RESULT_CAP]
         passed = self._gate(initiator, FIND, cut)
         cursor_out = self._issue(initiator, FIND, query, self.RESULT_CAP, None) if offset == 0 and False else None
         return _find_answer(*passed, cursor=cursor_out) if passed else MeshResult.empty()
@@ -1132,3 +1207,110 @@ def test_the_check_goes_red_on_each_defect(defective, match):
     message carries the operation and the tag."""
     with pytest.raises(ConformanceFailure, match=match):
         _run(defective())
+
+
+# ── find(absent=...): the filter and its validation, against the reference ───────────────────
+
+def _uris(result: MeshResult) -> list[str]:
+    return [i.uri for i in result.rows[0].items] if result.outcome == "answered" else []
+
+
+def test_absent_keeps_what_lacks_the_property_and_a_null_counts_as_lacking():
+    r = _R()
+    got = _uris(r.find(BOB, label=ITEM, equals={"color": "green"}, absent=["tag"]))
+    assert got == [G_OLD, G_NEW]  # uri order; G_OLD's tag is None, which counts as no value
+
+
+def test_an_empty_absent_is_no_filter():
+    r = _R()
+    assert _uris(r.find(BOB, label=ITEM, equals={"color": "green"}, absent=())) == \
+        _uris(r.find(BOB, label=ITEM, equals={"color": "green"}))
+
+
+def test_absent_with_order_by_descending_puts_the_newest_lacking_entity_first():
+    r = _R()
+    got = r.find(BOB, label=ITEM, equals={"color": "green"}, absent=["tag"], order_by="rank",
+                 descending=True)
+    assert _uris(got) == [G_NEW, G_OLD]
+
+
+@pytest.mark.parametrize("absent,equals,why", [
+    (["secret"], {}, r"'secret' is not a property of 'Item'"),
+    (["tag"], {"tag": "x"}, r"both equals and absent"),
+    ([" "], {}, r"blank"),
+    ([""], {}, r"blank"),
+    ("tag", {}, r"not one str"),
+])
+def test_absent_refuses_what_would_say_something_untrue(absent, equals, why):
+    with pytest.raises(ValueError, match=why):
+        _R().find(BOB, label=ITEM, equals=equals, absent=absent)
+
+
+def test_a_cursor_is_bound_to_absent():
+    r = _R()
+    first = r.find(BOB, label=ITEM, equals={"color": "blue"})
+    cur = first.rows[0].next_cursor
+    with pytest.raises(CursorRefused):
+        r.find(BOB, label=ITEM, equals={"color": "blue"}, absent=["tag"], cursor=cur)
+
+
+def test_a_fixture_naming_only_some_of_the_absent_fields_is_refused():
+    with pytest.raises(ValueError, match="together or not at all"):
+        _fixture(absent_lacks_desc=None)
+
+
+def test_a_fixture_without_the_absent_fields_still_passes_the_check():
+    _run(_R(), _fixture(absent_property=None, absent_equals=None, absent_has_uri=None,
+                        absent_lacks_desc=None, absent_outside_uri=None))
+
+
+class _NoAbsentParameter(_R):
+    """An adapter written before ``absent`` existed: its find has no such keyword."""
+    def find(self, initiator, *, label, equals=MappingProxyType({}), order_by=None,
+             descending=False, cursor=None):
+        return super().find(initiator, label=label, equals=equals, order_by=order_by,
+                            descending=descending, cursor=cursor)
+
+
+def test_an_adapter_without_absent_goes_red_even_when_the_fixture_omits_the_absent_fields():
+    """The refusal arms need no fixture data, so omitting the optional fields cannot let an
+    adapter that never learned ``absent`` pass by omission."""
+    with pytest.raises(ConformanceFailure, match=_pre(FIND) + r"G2: a caller can name an "
+                                                            r"undeclared property in absent"):
+        _run(_NoAbsentParameter(), _fixture(absent_property=None, absent_equals=None,
+                                            absent_has_uri=None, absent_lacks_desc=None,
+                        absent_outside_uri=None))
+
+
+def test_a_fixture_whose_absent_entities_do_not_match_is_refused():
+    with pytest.raises(ConformanceFailure, match=r"fixture: absent_equals must match exactly"):
+        _run(_R(), _fixture(absent_lacks_desc=[G_NEW, CROWD[0]]))
+
+
+def test_a_fixture_leaving_out_absent_outside_uri_alone_is_refused():
+    with pytest.raises(ValueError, match="together or not at all"):
+        _fixture(absent_outside_uri=None)
+
+
+def test_a_fixture_whose_outside_entity_has_the_property_is_refused():
+    # V is readable and outside green, but it has a tag: "equals still filters" could never fire.
+    with pytest.raises(ConformanceFailure, match=r"fixture: absent_outside_uri must lack "
+                                                 r"absent_property and be readable by reader"):
+        _run(_R(), _fixture(absent_outside_uri=V))
+
+
+class _CapThree(_R):
+    """A correct adapter with a larger page: the three green entities fit on one page."""
+    RESULT_CAP = 3
+
+
+def test_a_fixture_whose_absent_equals_fits_on_one_page_is_refused_not_the_adapter():
+    with pytest.raises(ConformanceFailure, match=r"fixture: absent_equals must match more than "
+                                                 r"RESULT_CAP entities"):
+        _run(_CapThree(), _fixture())
+
+
+def test_a_fixture_whose_lacking_entities_are_already_in_uri_order_is_refused():
+    with pytest.raises(ConformanceFailure, match=r"fixture: absent_lacks_desc must not already "
+                                                 r"be in uri order"):
+        _run(_R(), _fixture(absent_lacks_desc=sorted([G_NEW, G_OLD])))

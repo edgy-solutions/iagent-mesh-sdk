@@ -191,3 +191,12 @@ def test_labels_for_sends_its_op_name_uris_and_the_initiator():
     path, body = _sent(lambda c: c.labels_for(_initiator(), ["urn:a", "urn:b"]))
     assert path == "/mesh/graph/labels_for"
     assert body == {"initiator": _WIRE_INITIATOR, "uris": ["urn:a", "urn:b"]}
+
+
+def test_class_edges_sends_its_op_name_uris_ancestors_of_max_hops_and_the_initiator():
+    path, body = _sent(
+        lambda c: c.class_edges(_initiator(), ["urn:a"], ancestors_of="urn:b", max_hops=3)
+    )
+    assert path == "/mesh/graph/class_edges"
+    assert body == {"initiator": _WIRE_INITIATOR, "uris": ["urn:a"],
+                    "ancestors_of": "urn:b", "max_hops": 3}
