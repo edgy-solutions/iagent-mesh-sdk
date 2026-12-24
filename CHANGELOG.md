@@ -8,6 +8,12 @@ version field — it stays at the value it forked from until a release ceremony 
 
 ## Unreleased
 
+### Changed
+
+- `check_mesh_graph_class_edges_contract` now also calls `class_edges` with `uris=[leaving_edge's source]`, and fails if `leaving_edge` is not returned with its direction or if its target gets a node row. Before, only an incoming edge's far end was tested (found by saf-linux on invincible-agent #957).
+
+## 0.9.36 — released 2026-12-24
+
 ### Added
 - `MeshGraphRouteReads.neighbours` reads one hop in either direction (`direction="out"` or `"in"`, no default), paged by offset, with a total, and the page model `CountedPage(items, cap, offset, total)`. A start that passes the gate always answers `answered` with one `CountedPage`, even an empty one, so "none for you" is told apart from "absent or gated out" (`empty`) in one call. Both ends are gated, a gated-out neighbour is audited and never counted, and `MeshGraphExplore.traverse` is unchanged. `graph.route.neighbours` joins `ROUTE_READ_OPERATIONS`, which is exported and now has a fourth entry, so code that unpacks it into three names breaks.
 - `check_graph_route_reads_neighbours_contract` and `NeighboursFixture` test it, apart from `RouteReadsFixture`, so existing fixtures keep passing.
@@ -22,7 +28,6 @@ version field — it stays at the value it forked from until a release ceremony 
 
 - `check_graph_explore_contract` and `check_graph_route_reads_contract` now take a required `read_only_transactions` hook, so the spec's rule that every method runs in the driver's read-only transaction mode is tested: an implementation that opens any transaction outside that mode, or answers without opening one the hook records, fails, and every caller of either check must now pass the hook.
 - `ExploreFixture` takes a required `far_uri`, an entity one hop from `visible_uri` and not a neighbour of `hub_uri`, and `check_graph_explore_contract` now fails a `traverse` whose signature accepts any parameter beyond `initiator`, `from_identity`, `relationship` and `to_label`, or whose walk from `hub_uri` reaches `far_uri`, so the spec's "no depth, one hop" rule is tested and no longer only stated.
-- `check_mesh_graph_class_edges_contract` now also calls `class_edges` with `uris=[leaving_edge's source]`, and fails if `leaving_edge` is not returned with its direction or if its target gets a node row. Before, only an incoming edge's far end was tested (found by saf-linux on invincible-agent #957).
 
 ## 0.9.35 — released 2026-12-24
 
