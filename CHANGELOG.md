@@ -22,6 +22,7 @@ version field — it stays at the value it forked from until a release ceremony 
 
 - `check_graph_explore_contract` and `check_graph_route_reads_contract` now take a required `read_only_transactions` hook, so the spec's rule that every method runs in the driver's read-only transaction mode is tested: an implementation that opens any transaction outside that mode, or answers without opening one the hook records, fails, and every caller of either check must now pass the hook.
 - `ExploreFixture` takes a required `far_uri`, an entity one hop from `visible_uri` and not a neighbour of `hub_uri`, and `check_graph_explore_contract` now fails a `traverse` whose signature accepts any parameter beyond `initiator`, `from_identity`, `relationship` and `to_label`, or whose walk from `hub_uri` reaches `far_uri`, so the spec's "no depth, one hop" rule is tested and no longer only stated.
+- `check_mesh_graph_class_edges_contract` now also calls `class_edges` with `uris=[leaving_edge's source]`, and fails if `leaving_edge` is not returned with its direction or if its target gets a node row. Before, only an incoming edge's far end was tested (found by saf-linux on invincible-agent #957).
 
 ## 0.9.35 — released 2026-12-24
 
