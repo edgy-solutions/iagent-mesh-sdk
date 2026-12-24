@@ -4362,11 +4362,19 @@ def check_graph_route_reads_neighbours_contract(
     reads: MeshGraphRouteReads,
     fixture: NeighboursFixture,
     read_audit: Callable[[], Sequence[RedactionRecord]],
+    read_only_transactions: Callable[[], Sequence[bool]],
 ) -> None:
     """Proves ``reads.neighbours`` keeps C1, C2 and C3, reads the right direction, pages by offset
     with a total, orders as ``find`` does, and validates before it reads. ``read_audit`` returns
     every :class:`RedactionRecord` the implementation has written so far, oldest first.
+
+    ``read_only_transactions`` (required) returns one bool per transaction the implementation
+    has opened so far, oldest first: ``True`` when it ran in the driver's read-only mode (for
+    Neo4j, a session opened with ``default_access_mode=READ``, or ``execute_read``). Every call
+    to an operation fails with ``read-only:`` if it adds any entry that is not exactly ``True``,
+    if it answers and adds none, or if the list gets shorter.
     """
+    reads = _ReadOnlyProbe(reads, ROUTE_READ_OPERATIONS[3:], read_only_transactions)
     f = fixture
     op = ROUTE_READ_OPERATIONS[3]
     stem = "graph.route"

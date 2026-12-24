@@ -21,6 +21,7 @@ version field — it stays at the value it forked from until a release ceremony 
 ### Changed
 
 - `check_graph_explore_contract` and `check_graph_route_reads_contract` now take a required `read_only_transactions` hook, so the spec's rule that every method runs in the driver's read-only transaction mode is tested: an implementation that opens any transaction outside that mode, or answers without opening one the hook records, fails, and every caller of either check must now pass the hook.
+- `check_graph_route_reads_neighbours_contract` now takes the same required `read_only_transactions` hook, so `neighbours` is tested to run read-only too; a caller without it breaks with TypeError.
 
 ## 0.9.35 — released 2026-12-24
 
