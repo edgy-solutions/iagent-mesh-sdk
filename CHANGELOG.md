@@ -6,6 +6,12 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Changed
+
+- `check_graph_explore_contract` and `check_graph_route_reads_contract` now take a required `read_only_transactions` hook, so the spec's rule that every method runs in the driver's read-only transaction mode is tested: an implementation that opens any transaction outside that mode, or answers without opening one the hook records, fails, and every caller of either check must now pass the hook.
+
 ## 0.9.35 — released 2026-12-24
 
 ### Added
