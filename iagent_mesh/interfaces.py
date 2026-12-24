@@ -103,6 +103,7 @@ __all__ = [
     "PayloadValue",
     "MeshOntologyWriter",
     "EntityIdentity",
+    "EntityFields",
     "EntityContent",
     "RedactionRecord",
     "ExplorePage",
@@ -112,6 +113,7 @@ __all__ = [
     "ClosureStep",
     "NeighbourCheck",
     "RoutePage",
+    "CountedPage",
     "ROUTE_READ_OPERATIONS",
     "MeshGraphRouteReads",
 ]
@@ -345,9 +347,11 @@ class Initiator(BaseModel):
 #: The MeshGraph reads that admit a service identity: schema reads only, ruled 2026-12-18.
 #: Each answers from OntologyClass nodes and the verb edges between them, never from instance
 #: data, so the answer does not depend on who asks. Every other MeshGraph read is person-only.
+#: ``classes_named`` was admitted on the architect's order of 2026-12-22, as a schema read: it
+#: matches class nodes only and never returns instance data. That makes eight.
 MESH_GRAPH_SERVICE_READS: tuple[str, ...] = (
     "registry", "providers_for", "classes_with_a_verb", "ancestors",
-    "ancestors_batch", "not_offered", "labels_for",
+    "ancestors_batch", "not_offered", "labels_for", "classes_named",
 )
 
 
@@ -364,7 +368,7 @@ class MeshGraph(Protocol):
     does not exist, which is ``run_any_graph`` reasoning applied to shape rather than to
     arbitrariness.
 
-    **WHO MAY CALL, ruled 2026-12-18.** The seven schema reads named in
+    **WHO MAY CALL, ruled 2026-12-18.** The eight schema reads named in
     :data:`MESH_GRAPH_SERVICE_READS` call :meth:`Initiator.require_person_or_service`: a person
     or a service may make them, a delegate is refused. Their answer does not depend on who
     asks. Every other read here calls :meth:`Initiator.require_person`.
@@ -538,7 +542,7 @@ class MeshGraph(Protocol):
         """The class map's nodes and edges in one read.
 
         Person only: ``initiator.require_person("graph.class_edges")``. It is not in
-        ``MESH_GRAPH_SERVICE_READS``; widening that list of seven needs a ruling.
+        ``MESH_GRAPH_SERVICE_READS``; widening that list of eight needs a ruling.
 
         Rows are dicts, each with a ``kind``:
 
@@ -580,6 +584,48 @@ class MeshGraph(Protocol):
         | ``empty`` | asked, and nothing in uris or ancestors_of is a class | none | none |
         | ``failed`` | the read was asked and raised | none | required |
         | ``unreachable`` | the store did not answer | none | required |
+        """
+
+    def classes_named(self, initiator: Initiator, names: Sequence[str]) -> MeshResult:
+        """Does a class exist by this name? Rows are ``{"name": str, "uris": list[str]}``, one per
+        DISTINCT name, in the order the names first appear.
+
+        **The matching rule** (the mesh registrar's own):
+
+        - A name containing ``"://"`` matches a class whose uri equals it, and nothing else.
+        - Otherwise, if the name contains ``":"``, it is split at the FIRST colon into ``prefix``
+          and ``local``. If both are non-blank it matches a class whose uri equals the name, OR
+          whose uri ends with ``"/" + prefix + "#" + local``. The suffix is anchored on ``/``, so
+          ``cost:X`` never matches a namespace that merely ends in the letters ``cost``
+          (``.../xcost#X``).
+        - Otherwise (no colon, or a blank side) it matches by equality only.
+        - **Classes only, restricted BEFORE matching.** Only ``OntologyClass`` nodes are
+          candidates. An instance whose uri equals the name or ends in the same suffix never
+          matches and is never returned.
+        - **An unlabelled class matches.** The read is about existence, so a class with no
+          ``rdfs:label`` is found, unlike :meth:`labels_for`.
+
+        ``uris`` holds the matching class uris, sorted, without duplicates. ``[]`` means no class
+        matches; two or more means the name is ambiguous, and the read returns them all for the
+        caller to decide. ``name`` echoes only the caller's own input, so a name that names an
+        instance gets ``[]``, exactly as a name that names nothing does.
+
+        **NEVER CUTS:** every name gets its row and every match is in it.
+
+        An empty ``names``, a bare ``str`` or bytes as ``names``, a non-str entry or a blank entry
+        is a ``ValueError`` raised before any read, after the identity check.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the store was asked | one row per distinct name, ``{"name", "uris"}``, ``uris`` possibly empty | none |
+        | ``failed`` | the store was asked and the query raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+
+        There is no ``empty``: absence is an answer, ``uris: []``.
+
+        Admits a service identity and refuses a delegate
+        (:meth:`Initiator.require_person_or_service`), admitted on the architect's order of
+        2026-12-22 as a schema read: class nodes only, never instance data.
         """
 
     def is_safety_critical(self, initiator: Initiator, *, mpn: str, domain: str) -> MeshResult:
@@ -2344,6 +2390,18 @@ class MeshCatalogueWriter(Protocol):
 # ── the governed query path: MeshGraphExplore, DRAFT — docs/governed_query_path_spec.md ────────
 
 
+class EntityFields(BaseModel):
+    """One entity named, with the declared properties a route read was asked for: its ``uri``,
+    its ``label`` and ``fields``, keyed by exactly the names asked, in the order asked. A
+    property the entity lacks is ``None``. Returned only for an entity that passed the gate."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    uri: str
+    label: str
+    fields: Mapping[str, object]
+
+
 class EntityIdentity(BaseModel):
     """One graph entity named, and nothing about it read: its ``uri`` and its ``label``.
 
@@ -2616,17 +2674,55 @@ class RoutePage(BaseModel):
         return self
 
 
+class CountedPage(BaseModel):
+    """The rows of one answered :meth:`~MeshGraphRouteReads.neighbours` read: one page by offset.
+
+    ``cap`` is the implementation's declared ``RESULT_CAP``. ``offset`` is where the page starts
+    in the ordered, gated neighbours and ``total`` is how many there are in all. ``total`` counts
+    only entities that passed the gate (as ``cut_short_by`` does in :class:`ExplorePage`), never
+    one gated out. ``items`` may be empty: the start passed the gate and has no neighbour that
+    did, or ``offset`` is at or past ``total``. Items are :class:`EntityIdentity` when no
+    ``fields`` were asked and :class:`EntityFields` when they were, never a mix. A page is never short except at the end, never
+    over the cap, and empty exactly when ``offset >= total``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: tuple[Union[EntityIdentity, EntityFields], ...]
+    cap: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    total: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _the_page_is_what_total_and_offset_say(self) -> "CountedPage":
+        kinds = {type(i) for i in self.items}
+        if len(kinds) > 1:
+            raise ValueError(
+                f"items mix {EntityIdentity.__name__} and {EntityFields.__name__}. A page is "
+                f"all one or all the other"
+            )
+        want = max(0, min(self.cap, self.total - self.offset))
+        if len(self.items) != want:
+            raise ValueError(
+                f"{len(self.items)} items on a page with cap={self.cap}, offset={self.offset} "
+                f"and total={self.total}. Such a page holds exactly {want}: never short except "
+                f"at the end, never over the cap, and empty only when offset >= total"
+            )
+        return self
+
+
 #: The operation names each :class:`MeshGraphRouteReads` method passes to
 #: :meth:`Initiator.require_person`, and writes as ``RedactionRecord.operation``.
 ROUTE_READ_OPERATIONS: tuple[str, ...] = (
     "graph.route.find", "graph.route.closure", "graph.route.has_neighbours",
+    "graph.route.neighbours",
 )
 
 
 @runtime_checkable
 class MeshGraphRouteReads(Protocol):
     """Graph reads for route CODE: key lookup, equality, ordering, a bounded closure, a batched
-    neighbour check, and a continuation cursor. **DRAFT; NOT BUILT ANYWHERE.** Ruled 2026-12-18
+    neighbour check, one hop in either direction paged by offset, and a continuation cursor. **DRAFT; NOT BUILT ANYWHERE.** Ruled 2026-12-18
     (gaps G1-G6 of #29); see ``docs/interfaces.md`` section 11.
 
     **Code-only.** Route code calls these. They are never in a model's tool catalogue: the
@@ -2650,6 +2746,7 @@ class MeshGraphRouteReads(Protocol):
     - ``MATCH_PROPERTIES``: per label, the properties ``find`` may match on. A key lookup (G1)
       and an equality filter (G2) both go through it.
     - ``ORDER_PROPERTIES``: per label, the properties ``find`` may order by (G4).
+    - ``FIELD_PROPERTIES``: per label, the properties ``neighbours`` may return as fields.
     - ``CLOSURE_DEPTHS``: per relationship, the most hops ``closure`` walks, each >= 1 (G3). The
       caller never passes a depth.
 
@@ -2664,7 +2761,8 @@ class MeshGraphRouteReads(Protocol):
     fixture the implementer builds.
 
     Also from the spec, not tested by that check: every method runs in the driver's read-only
-    transaction mode.
+    transaction mode, and the ``fields`` of ``neighbours`` come from the same read as the page
+    and its total.
     """
 
     #: This interface answers one way, so its results carry no mode.
@@ -2678,6 +2776,9 @@ class MeshGraphRouteReads(Protocol):
 
     #: Per label, the properties ``find`` may order by (G4). Declared, no default.
     ORDER_PROPERTIES: Mapping[str, tuple[str, ...]]
+
+    #: Per label, the properties ``neighbours`` may return as fields. Declared, no default.
+    FIELD_PROPERTIES: Mapping[str, tuple[str, ...]]
 
     #: Per relationship, the most hops ``closure`` walks, each at least 1 (G3). Declared, no default.
     CLOSURE_DEPTHS: Mapping[str, int]
@@ -2777,6 +2878,74 @@ class MeshGraphRouteReads(Protocol):
         |---|---|---|---|
         | ``answered`` | at least one start passes the gate | one ``NeighbourCheck`` per start that passed, in input order | none |
         | ``empty`` | no start passes the gate, whether absent or gated out | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+        ...
+
+    def neighbours(
+        self,
+        initiator: Initiator,
+        *,
+        of_identity: str,
+        relationship: str,
+        direction: Literal["out", "in"],
+        label: str,
+        order_by: Optional[str] = None,
+        descending: bool = False,
+        offset: int = 0,
+        fields: Sequence[str] = (),
+    ) -> MeshResult:
+        """The entities with ``label`` one ``relationship`` hop from ``of_identity``, in the
+        direction asked, that the initiator may read: one page, by offset, with a total.
+
+        ``initiator.require_person("graph.route.neighbours")`` runs first. ``direction="out"``
+        returns the entities that ``of_identity`` has a ``relationship`` edge TO. ``direction="in"``
+        returns the entities that have a ``relationship`` edge to ``of_identity``. Each neighbour
+        appears once, however many such edges it has. ``direction`` has no default: the caller
+        says. :meth:`MeshGraphExplore.traverse` is unchanged and stays outward only.
+
+        **The gate (C1) at both ends.** ``of_identity`` must pass the gate; if it does not, the
+        answer is ``empty``, exactly as for an identity that does not exist. Each neighbour is
+        gated before ordering, before the offset and before the cap.
+
+        **Order**, as :meth:`find`: by ``order_by`` if given (descending if asked), ties by uri
+        ascending, an entity without the property after every entity with it in either direction;
+        otherwise by uri ascending. The page is the ordered, gated neighbours from ``offset``, at
+        most ``RESULT_CAP`` of them.
+
+        **The start passing the gate is what answers.** The answer is ``answered`` with exactly
+        one ``CountedPage`` as its only row, even when it holds no items (no neighbour passed, or
+        ``offset >= total``). So "the start exists for you and has none" is told apart from
+        "absent or gated out" (``empty``) in one call, and absent and gated out still read the
+        same. The caller needs no second read.
+
+        **C2.** A gated-out neighbour is a ``RedactionRecord`` (``operation``
+        ``graph.route.neighbours``), never counted in ``total`` and never in ``detail``. A
+        gated-out start is a ``RedactionRecord`` too, as :meth:`closure` records its start.
+
+        **Fields.** With ``fields`` empty each item is an ``EntityIdentity``, as before. With
+        ``fields`` given each item is an ``EntityFields`` whose ``fields`` has exactly those keys,
+        in that order; a property the neighbour lacks is ``None``. The page, its order and
+        ``total`` are the same as without ``fields``. The values come from the same read as the
+        page and its total, so a caller never needs a second read that could see a different
+        graph.
+
+        **Offset, not cursor.** An offset is a position the caller builds. It carries no
+        permission, and each page is gated when it is read. Two pages read at different times may
+        overlap or skip if the graph changed between them. There is no cursor argument.
+
+        After ``require_person`` and before any read, ``ValueError``: a blank ``of_identity``,
+        ``relationship`` or ``label``; a ``direction`` that is not ``"out"`` or ``"in"``; an
+        ``order_by`` not in ``ORDER_PROPERTIES.get(label, ())`` (the message names the property
+        and the label); an ``offset`` that is not an int, is a bool, or is negative; ``fields`` given as a ``str``;
+        a blank field; a field named twice; a field not in ``FIELD_PROPERTIES.get(label, ())``
+        (the message names the field and the label).
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the start passes the gate | exactly one ``CountedPage`` of ``EntityIdentity``, or of ``EntityFields`` when ``fields`` is given, items possibly empty | none |
+        | ``empty`` | the start is absent or gated out | none | none |
         | ``failed`` | the store was asked and raised | none | required |
         | ``unreachable`` | the store could not be asked | none | required |
         """

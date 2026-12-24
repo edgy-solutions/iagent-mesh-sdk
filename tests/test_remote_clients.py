@@ -187,6 +187,12 @@ def test_not_offered_sends_its_op_name_and_the_initiator():
     assert body == {"initiator": _WIRE_INITIATOR}
 
 
+def test_classes_named_sends_its_op_name_names_and_the_initiator():
+    path, body = _sent(lambda c: c.classes_named(_initiator(), ["cost:Unit", "urn:a"]))
+    assert path == "/mesh/graph/classes_named"
+    assert body == {"initiator": _WIRE_INITIATOR, "names": ["cost:Unit", "urn:a"]}
+
+
 def test_labels_for_sends_its_op_name_uris_and_the_initiator():
     path, body = _sent(lambda c: c.labels_for(_initiator(), ["urn:a", "urn:b"]))
     assert path == "/mesh/graph/labels_for"

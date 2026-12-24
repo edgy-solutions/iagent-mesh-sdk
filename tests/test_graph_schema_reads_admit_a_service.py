@@ -30,6 +30,7 @@ DELEGATE = Initiator(subject="d", kind="delegate", on_behalf_of="p")
 
 INST_A = "urn:inst:widget-7"
 INST_B = "urn:inst:gadget-9"
+INST_C = "http://example.org/inst/ns#Gadget"  # only an instance ends in "/ns#Gadget"
 CLS_A = "urn:cls:Part"
 CLS_B = "urn:cls:Thing"
 CLS_C = "urn:cls:Widget"
@@ -67,7 +68,7 @@ class _SchemaGraph:
     MODES: tuple[str, ...] = ()
     labels = {CLS_A: "Part", CLS_B: "Thing", CLS_C: "Widget"}
     parents = {CLS_C: CLS_A, CLS_A: CLS_B}
-    instances = {INST_A: CLS_C, INST_B: CLS_A}
+    instances = {INST_A: CLS_C, INST_B: CLS_A, INST_C: CLS_A}
 
     # identity gates, overridable by a defect
     def _schema_gate(self, initiator, op):
@@ -83,7 +84,7 @@ class _SchemaGraph:
             out.append(iri)
         return out
 
-    # the seven schema reads
+    # the eight schema reads
     def registry(self, initiator):
         self._schema_gate(initiator, "registry")
         return MeshResult.answered([{"persona": "engineer", "domain": "hardware"}])
@@ -122,6 +123,14 @@ class _SchemaGraph:
             raise ValueError("uris is empty")
         rows = [{"uri": u, "label": self.labels[u]} for u in uris if u in self.labels]
         return MeshResult.answered(rows) if rows else MeshResult.empty()
+
+    def classes_named(self, initiator, names):
+        self._schema_gate(initiator, "classes_named")
+        if not names:
+            raise ValueError("names is empty")
+        rows = [{"name": n, "uris": sorted(u for u in self.labels if u == n)}
+                for n in dict.fromkeys(names)]
+        return MeshResult.answered(rows)
 
     # the six person-only reads
     def data_assets_for(self, initiator, iri):
@@ -168,6 +177,7 @@ def _all_ops(g):
         ("ancestors_batch", lambda i: g.ancestors_batch(i, [CLS_C, INST_A], max_hops=3)),
         ("not_offered", lambda i: g.not_offered(i)),
         ("labels_for", lambda i: g.labels_for(i, [CLS_A, INST_A, INST_B])),
+        ("classes_named", lambda i: g.classes_named(i, [CLS_A, INST_A, "ns:Gadget"])),
         ("data_assets_for", lambda i: g.data_assets_for(i, CLS_C)),
         ("edge", lambda i: g.edge(i, CLS_C, VERB)),
         ("path", lambda i: g.path(i, CLS_C, CLS_A, cost_classes=["cheap"])),
@@ -186,7 +196,7 @@ def _run_offline(g, **kw):
     check_offline(g, operations=_all_ops(g), service_admitted=MESH_GRAPH_SERVICE_READS, **kw)
 
 
-def _run_reveal(g, *, ops=None, instances=(INST_A, INST_B), present=None):
+def _run_reveal(g, *, ops=None, instances=(INST_A, INST_B, INST_C), present=None):
     table = dict(_all_ops(g))
     ops = ops if ops is not None else {n: table[n] for n in MESH_GRAPH_SERVICE_READS}
     check_mesh_graph_service_read_reveals_no_instance(
@@ -200,8 +210,8 @@ def test_the_fake_is_a_mesh_graph():
     assert isinstance(_SchemaGraph(), MeshGraph)
 
 
-def test_the_constant_names_seven_reads():
-    assert len(MESH_GRAPH_SERVICE_READS) == 7
+def test_the_constant_names_eight_reads():
+    assert len(MESH_GRAPH_SERVICE_READS) == 8
     assert not set(MESH_GRAPH_SERVICE_READS) & set(PERSON_ONLY)
 
 
@@ -224,7 +234,10 @@ def test_a_service_read_returns_no_instance_identifier():
     g = _SchemaGraph()
     for name, call in _all_ops(g):
         if name in MESH_GRAPH_SERVICE_READS:
-            text = repr(call(SERVICE).rows)
+            rows = call(SERVICE).rows
+            if name == "classes_named":  # `name` echoes the caller's own input
+                rows = [r["uris"] for r in rows]
+            text = repr(rows)
             assert INST_A not in text and INST_B not in text, name
 
 
@@ -354,6 +367,9 @@ class _AllEmpty(_SchemaGraph):
     def labels_for(self, i, uris):
         self._schema_gate(i, "labels_for"); return MeshResult.empty()
 
+    def classes_named(self, i, names):
+        self._schema_gate(i, "classes_named"); return MeshResult.empty()
+
 
 class _NotOfferedRefusesService(_SchemaGraph):
     def not_offered(self, initiator):
@@ -451,3 +467,15 @@ def test_the_identity_defects_are_not_caught_by_the_reveal_arm_for_the_reason_it
             _run_reveal(defect())
     else:
         _run_reveal(defect())  # admitting a delegate reveals no instance
+
+
+class _ClassesNamedReturnsTheInstance(_SchemaGraph):
+    def classes_named(self, initiator, names):
+        self._schema_gate(initiator, "classes_named")
+        return MeshResult.answered([{"name": n, "uris": [INST_C]} for n in names])
+
+
+def test_defect_16_classes_named_returning_an_instance_uri_is_caught_but_its_echo_is_not():
+    with pytest.raises(ConformanceFailure, match="classes_named: a service read revealed"):
+        _run_reveal(_ClassesNamedReturnsTheInstance())
+    _run_reveal(_SchemaGraph())  # the fake echoes INST_A in `name`; that is the caller's own input
