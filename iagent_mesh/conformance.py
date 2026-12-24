@@ -26,6 +26,8 @@ their store; it asserts that fixture discriminates before trusting it.
 from __future__ import annotations
 
 import base64
+import functools
+import inspect
 from dataclasses import dataclass
 import re
 from dataclasses import dataclass
@@ -3115,6 +3117,11 @@ class ExploreFixture:
     ``hidden_uri``; ``hidden_name`` the reverse; ``empty_name`` matches nothing. ``absent_uri``
     names no entity. ``reader`` and ``full_reader`` are two people (``kind="person"``).
 
+    ``far_uri`` is the one-hop test: an entity one hop from ``visible_uri`` and NOT a neighbour of
+    ``hub_uri``, so it sits two hops from the hub. Both ``reader`` and ``full_reader`` may read it,
+    and it carries a label other than ``label`` and ``crowded_label``. A walk that stops at one
+    hop never reaches it from ``hub_uri``.
+
     For the result cap: under a second label, ``crowded_label``, put ``crowded_readable``
     entities that ``reader`` may read, more than the implementation's ``RESULT_CAP``, and at least
     one that only ``full_reader`` may read. ``visible_uri`` and ``hub_uri`` must not carry it.
@@ -3138,7 +3145,11 @@ class ExploreFixture:
         full_reader: Initiator,
         crowded_label: str,
         crowded_readable: int,
+        far_uri: str,
     ) -> None:
+        if far_uri in (visible_uri, hidden_uri, hub_uri, absent_uri):
+            raise ValueError("far_uri must differ from visible_uri, hidden_uri, hub_uri and "
+                             "absent_uri")
         if reader.kind != "person" or full_reader.kind != "person":
             raise ValueError("reader and full_reader must both be people")
         if reader.subject == full_reader.subject:
@@ -3148,6 +3159,7 @@ class ExploreFixture:
         self.hidden_uri = hidden_uri
         self.hub_uri = hub_uri
         self.absent_uri = absent_uri
+        self.far_uri = far_uri
         self.visible_name = visible_name
         self.hidden_name = hidden_name
         self.empty_name = empty_name
@@ -3182,6 +3194,9 @@ class _ReadOnlyProbe:
         if op is None or not callable(attr):
             return attr
 
+        # wraps keeps the operation's own signature visible, so a check that inspects it
+        # (the explore check's one-hop rule) sees the implementation's, not this wrapper's
+        @functools.wraps(attr)
         def probed(*args: Any, **kwargs: Any) -> Any:
             before = len(self._hook())
             try:
@@ -3220,6 +3235,10 @@ def check_graph_explore_contract(
     """Proves a :class:`~iagent_mesh.interfaces.MeshGraphExplore` keeps the spec's three
     conditions. ``read_audit`` returns every :class:`RedactionRecord` the implementation has
     written so far, oldest first; the check reads what each call added.
+
+    It also proves ``traverse`` is one hop (spec §4): its signature takes exactly ``initiator``,
+    ``from_identity``, ``relationship`` and ``to_label`` (no depth, no ``*args``/``**kwargs``),
+    and a walk from ``hub_uri`` does not reach ``far_uri``, two hops out.
 
     ``read_only_transactions`` (required) returns one bool per transaction the implementation
     has opened so far, oldest first: ``True`` when it ran in the driver's read-only mode (for
@@ -3274,6 +3293,27 @@ def check_graph_explore_contract(
     full_hidden = explore.discover(f.full_reader, label=f.label, name_contains=f.hidden_name)
     if uris(op_d, full_hidden) != {f.hidden_uri}:
         _fail(op_d, "fixture: hidden_name must match hidden_uri alone")
+    # ── one hop: traverse takes no depth (spec §4) ──
+    # Runs before the hub fixture check and C1, or a two-hop walk is misreported as either.
+    allowed = ("initiator", "from_identity", "relationship", "to_label")
+    sig_params = inspect.signature(explore.traverse).parameters
+    extra = [n for n, p in sig_params.items()
+             if n not in allowed or p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+    extra = [("*" if sig_params[n].kind == sig_params[n].VAR_POSITIONAL else
+              "**" if sig_params[n].kind == sig_params[n].VAR_KEYWORD else "") + n for n in extra]
+    missing = [n for n in allowed if n not in sig_params]
+    if extra or missing:
+        _fail(op_t, f"one hop: traverse takes no depth, so its parameters are exactly "
+                    f"{', '.join(allowed)}; it accepts {extra or 'none extra'}"
+                    f"{f' and lacks {missing}' if missing else ''}")
+    if f.far_uri not in uris(op_t, explore.traverse(f.full_reader, from_identity=f.visible_uri)):
+        _fail(op_t, "fixture: far_uri must be a one-hop neighbour of visible_uri, readable by "
+                    "full_reader, or the check cannot tell a one-hop walk from a deeper one")
+    for who in (f.full_reader, f.reader):
+        if f.far_uri in uris(op_t, explore.traverse(who, from_identity=f.hub_uri)):
+            _fail(op_t, "one hop: a walk from hub_uri reached far_uri, two hops out. traverse "
+                        "takes no depth and must stop at the first hop")
+
     full_hub = explore.traverse(f.full_reader, from_identity=f.hub_uri)
     if uris(op_t, full_hub) != {f.visible_uri, f.hidden_uri}:
         _fail(op_t, "fixture: hub_uri's neighbours must be exactly visible_uri and hidden_uri")

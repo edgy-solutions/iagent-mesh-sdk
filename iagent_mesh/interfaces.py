@@ -2529,9 +2529,10 @@ class MeshGraphExplore(Protocol):
     the gate. ``count_accessible`` returns one number and is never cut short: a count that could
     not finish is ``failed``, never a smaller number.
 
-    Also from the spec: every method runs in the driver's read-only transaction mode, which the
-    check tests through its ``read_only_transactions`` hook. Not tested by that check:
-    ``traverse`` takes no depth, so a walk of more than one hop cannot be asked for.
+    ``traverse`` takes no depth, so a walk of more than one hop cannot be asked for; that check
+    tests it, by the signature and by a fixture entity two hops from the hub. Also from the spec:
+    every method runs in the driver's read-only transaction mode, which the check tests through
+    its ``read_only_transactions`` hook.
     """
 
     #: This interface answers one way, so its results carry no mode.
