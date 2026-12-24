@@ -19,6 +19,8 @@ version field — it stays at the value it forked from until a release ceremony 
 - `MeshGraph` is `runtime_checkable`, so an implementation that lacks `classes_named` stops passing `isinstance(x, MeshGraph)`. A consumer that moves its pin to a release with this change must add the method in that same change.
 
 ### Changed
+
+- `check_graph_explore_contract` and `check_graph_route_reads_contract` now take a required `read_only_transactions` hook, so the spec's rule that every method runs in the driver's read-only transaction mode is tested: an implementation that opens any transaction outside that mode, or answers without opening one the hook records, fails, and every caller of either check must now pass the hook.
 - `ExploreFixture` takes a required `far_uri`, an entity one hop from `visible_uri` and not a neighbour of `hub_uri`, and `check_graph_explore_contract` now fails a `traverse` whose signature accepts any parameter beyond `initiator`, `from_identity`, `relationship` and `to_label`, or whose walk from `hub_uri` reaches `far_uri`, so the spec's "no depth, one hop" rule is tested and no longer only stated.
 
 ## 0.9.35 — released 2026-12-24

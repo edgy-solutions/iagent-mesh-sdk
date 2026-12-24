@@ -17,6 +17,7 @@ everything.
 """
 from __future__ import annotations
 
+import functools
 import inspect
 from typing import Optional, Sequence
 
@@ -77,7 +78,29 @@ def _fixture() -> ExploreFixture:
     )
 
 
-class _Explore:
+class _ReadOnlyRecorder:
+    """Base-class bookkeeping: every public operation records one transaction, ``True`` for
+    the driver's read-only mode. A defect subclass that overrides an operation is still covered;
+    one that opens a write transaction appends ``False`` itself."""
+
+    _OPS = tuple(op.rsplit(".", 1)[-1] for op in EXPLORE_OPERATIONS)
+    _silent_ops: tuple = ()
+
+    def __getattribute__(self, name):
+        attr = object.__getattribute__(self, name)
+        if name not in _ReadOnlyRecorder._OPS or name in object.__getattribute__(self, "_silent_ops"):
+            return attr
+
+        # wraps keeps the operation's own signature visible to the one-hop rule.
+        @functools.wraps(attr)
+        def recorded(*a, **k):
+            self.__dict__.setdefault("txns", []).append(True)
+            return attr(*a, **k)
+
+        return recorded
+
+
+class _Explore(_ReadOnlyRecorder):
     """The reference implementation: gate each entity before it is used, audit what was gated."""
 
     MODES: tuple = ()
@@ -137,7 +160,8 @@ class _Explore:
 
 def _run(explore) -> None:
     check_graph_explore_contract(explore=explore, fixture=_fixture(),
-                                 read_audit=lambda: list(explore.audit))
+                                 read_audit=lambda: list(explore.audit),
+                                 read_only_transactions=lambda: list(explore.__dict__.get("txns", [])))
 
 
 # ── the interface itself (no condition) ─────────────────────────────────────────────────────
@@ -196,9 +220,10 @@ def test_a_fixture_that_cannot_tell_a_gate_from_none_is_refused():
     and the existence comparisons would pass for an ungated store. Refused before it is used."""
     fixture = _fixture()
     fixture.hidden_name = "Nothing"
+    store = _Explore()
     with pytest.raises(ConformanceFailure, match=r"discover: fixture: hidden_name"):
-        check_graph_explore_contract(explore=_Explore(), fixture=fixture,
-                                     read_audit=lambda: [])
+        check_graph_explore_contract(explore=store, fixture=fixture, read_audit=lambda: [],
+                                     read_only_transactions=lambda: list(store.__dict__.get("txns", [])))
 
 
 def test_a_fixture_naming_one_person_twice_is_refused():
@@ -658,7 +683,93 @@ def test_caps_a_fixture_with_too_few_readable_entities_is_refused():
     store = _Explore()
     with pytest.raises(ConformanceFailure, match=r"fixture: crowded_label must hold more"):
         check_graph_explore_contract(explore=store, fixture=fixture,
-                                     read_audit=lambda: list(store.audit))
+                                     read_audit=lambda: list(store.audit),
+                                     read_only_transactions=lambda: list(store.__dict__.get("txns", [])))
+
+
+# ── read-only transactions: the check's hook ────────────────────────────────────────────────
+
+
+def _defect(base, op_name, *, record):
+    """A subclass whose ``op_name`` does ``record(self, initiator)`` before the real call."""
+    real = getattr(base, op_name)
+
+    @functools.wraps(real)  # keeps the real signature, which the one-hop rule inspects
+    def method(self, initiator, *a, **k):
+        record(self, initiator)
+        return real(self, initiator, *a, **k)
+
+    return type(f"{op_name}_defect", (base,), {op_name: method})
+
+
+def _txns(store):
+    return lambda: list(store.__dict__.setdefault("txns", []))
+
+
+@pytest.mark.parametrize("op", EXPLORE_OPERATIONS)
+def test_read_only_an_operation_that_opens_a_write_transaction_is_caught(op):
+    store = _defect(_Explore, op.rsplit(".", 1)[-1],
+                    record=lambda s, who: s.txns.append(False))()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert op in str(e.value)
+
+
+def test_read_only_a_call_that_opens_a_write_then_a_read_transaction_is_caught():
+    # The docs say ANY entry a call adds that is not exactly True fails, not only the last one:
+    # a cache upsert in a write transaction followed by the read in a read-only one is caught.
+    op = EXPLORE_OPERATIONS[0]
+    store = _defect(_Explore, op.rsplit(".", 1)[-1],
+                    record=lambda s, who: s.txns.extend([False, True]))()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert op in str(e.value)
+
+
+@pytest.mark.parametrize("op", EXPLORE_OPERATIONS)
+def test_read_only_an_operation_that_answers_without_a_recorded_transaction_is_caught(op):
+    name = op.rsplit(".", 1)[-1]
+    store = type("Silent", (_Explore,), {"_silent_ops": (name,)})()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert op in str(e.value)
+
+
+@pytest.mark.parametrize("op", EXPLORE_OPERATIONS)
+def test_read_only_a_hook_that_gives_strings_not_bools_is_caught(op):
+    store = _Explore()
+    with pytest.raises(ConformanceFailure, match="read-only"):
+        check_graph_explore_contract(explore=store, fixture=_fixture(), read_audit=lambda: list(store.audit),
+                                     read_only_transactions=lambda: ["READ"] * len(_txns(store)()))
+
+
+@pytest.mark.parametrize("op", EXPLORE_OPERATIONS)
+def test_read_only_a_refused_call_that_records_a_write_transaction_is_caught(op):
+    def record(s, who):
+        if who.kind != "person":
+            s.txns.append(False)
+
+    store = _defect(_Explore, op.rsplit(".", 1)[-1], record=record)()
+    with pytest.raises(ConformanceFailure, match="read-only"):
+        _run(store)
+
+
+def test_read_only_a_hook_whose_list_shrinks_is_caught():
+    store = _Explore()
+    with pytest.raises(ConformanceFailure, match=r"read-only: .*shorter"):
+        check_graph_explore_contract(explore=store, fixture=_fixture(), read_audit=lambda: list(store.audit),
+                                     read_only_transactions=_shrinking(store))
+
+
+def _shrinking(store):
+    """A hook that reports two phantom entries on its first call, then only the real ones."""
+    calls = []
+
+    def hook():
+        calls.append(1)
+        t = list(store.__dict__.setdefault("txns", []))
+        return t + [True, True] if len(calls) == 1 else t
+    return hook
 
 
 # ── one hop: traverse takes no depth (spec §4) ───────────────────────────────────────────
@@ -667,7 +778,8 @@ def test_caps_a_fixture_with_too_few_readable_entities_is_refused():
 def _check(explore=None, fixture=None) -> None:
     explore = explore or _Explore()
     check_graph_explore_contract(explore=explore, fixture=fixture or _fixture(),
-                                 read_audit=lambda: explore.audit)
+                                 read_audit=lambda: explore.audit,
+                                 read_only_transactions=_txns(explore))
 
 
 def test_one_hop_a_traverse_that_walks_two_hops_is_caught():

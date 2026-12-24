@@ -1933,7 +1933,8 @@ not finish is `failed`.
 this: `traverse`'s signature must be exactly `initiator`, `from_identity`, `relationship` and
 `to_label` (no extra parameter, no `*args` or `**kwargs`), and a walk from `hub_uri` must not
 reach `far_uri`, an entity two hops out. Implementations run every read in the driver's
-read-only transaction mode; the check does not test that.
+read-only transaction mode; the conformance check tests this through its required
+`read_only_transactions` hook (see Conformance below).
 
 `discover(initiator, *, label, name_contains=None)`, identities, gated before row construction:
 
@@ -1971,7 +1972,11 @@ gated too:
 | ``failed`` | the store was asked and raised, or stopped before counting every match | none | required |
 | ``unreachable`` | the store could not be asked | none | required |
 
-Conformance: `check_graph_explore_contract(explore=..., fixture=ExploreFixture(...), read_audit=...)`.
+Conformance: `check_graph_explore_contract(explore=..., fixture=ExploreFixture(...), read_audit=...,
+read_only_transactions=...)`. `read_only_transactions` is required: it returns one bool per transaction
+the implementation has opened so far, oldest first, `True` when that transaction ran in the driver's
+read-only mode (Neo4j: `default_access_mode=READ` or `execute_read`). A call that adds any entry
+that is not exactly `True`, or answers without adding one, or a list that shrinks, fails `read-only:`.
 The fixture is the implementer's own: a visible entity, a hidden one, a hub joined to both, an
 absent uri, three name filters, two people, a second label holding more readable entities
 than `RESULT_CAP`, and `far_uri` (required): an entity one hop from the visible one, not a
@@ -2080,7 +2085,11 @@ stays outward only and the model-facing set stays as it is.
 | ``unreachable`` | the store could not be asked | none | required |
 
 Conformance: `check_graph_route_reads_contract(reads=..., fixture=RouteReadsFixture(...),
-read_audit=...)`. The fixture is the implementer's own: two people, a label with a visible and a
+read_audit=..., read_only_transactions=...)`. `read_only_transactions` is required: it returns one bool
+per transaction the implementation has opened so far, oldest first, `True` when that transaction ran
+in the driver's read-only mode (Neo4j: `default_access_mode=READ` or `execute_read`). A call that adds
+any entry that is not exactly `True`, or answers without adding one, or a list that shrinks, fails
+`read-only:`. The fixture is the implementer's own: two people, a label with a visible and a
 hidden entity sharing a filter, a key filter, an undeclared property, an ordered crowd larger than
 `RESULT_CAP` with a hidden top entry, a relationship of declared depth 2 or more with a hidden
 node, a node reachable only through it and a node one hop past the depth, and a relationship with
@@ -2089,7 +2098,8 @@ tagged `declarations`, `fixture`, `C1`, `C2`, `C3`, `G1` to `G6` or `caps`.
 
 `neighbours` has its own arm, so existing fixtures keep passing:
 `check_graph_route_reads_neighbours_contract(reads=..., fixture=NeighboursFixture(...),
-read_audit=...)`. It proves direction (both kinds of neighbour on one start and relationship),
+read_audit=...)`. It takes no `read_only_transactions` hook yet, so it does not test that
+`neighbours` runs read-only. It proves direction (both kinds of neighbour on one start and relationship),
 that only the relationship and only the label count, that a two-edge neighbour appears once, that
 a gated-out neighbour, inward or outward, is absent, uncounted and audited, that a gated-out start reads as an absent
 one, that a readable start with no readable neighbour answers an empty page, paging by offset with

@@ -26,6 +26,7 @@ their store; it asserts that fixture discriminates before trusting it.
 from __future__ import annotations
 
 import base64
+import functools
 import inspect
 from dataclasses import dataclass
 import re
@@ -3177,11 +3178,59 @@ def _count(op: str, result: MeshResult) -> int:
     return result.rows[0]
 
 
+class _ReadOnlyProbe:
+    """Wraps an implementation so every call to an operation in ``operations`` is checked
+    against the ``read_only_transactions`` hook. Other attributes pass through unchanged."""
+
+    def __init__(self, target: Any, operations: Sequence[str],
+                 hook: Callable[[], Sequence[bool]]) -> None:
+        self._target = target
+        self._hook = hook
+        self._ops = {op.rsplit(".", 1)[-1]: op for op in operations}
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._target, name)
+        op = self._ops.get(name)
+        if op is None or not callable(attr):
+            return attr
+
+        # wraps keeps the operation's own signature visible, so a check that inspects it
+        # (the explore check's one-hop rule) sees the implementation's, not this wrapper's
+        @functools.wraps(attr)
+        def probed(*args: Any, **kwargs: Any) -> Any:
+            before = len(self._hook())
+            try:
+                result = attr(*args, **kwargs)
+            except BaseException:
+                self._inspect(op, before, None)
+                raise
+            self._inspect(op, before, result)
+            return result
+
+        return probed
+
+    def _inspect(self, op: str, before: int, result: Any) -> None:
+        now = list(self._hook())
+        if len(now) < before:
+            _fail(op, f"read-only: read_only_transactions got shorter ({before} entries, then "
+                      f"{len(now)}); the hook must return every transaction so far, oldest first")
+        added = now[before:]
+        for entry in added:
+            if entry is not True:
+                _fail(op, f"read-only: a transaction did not run in the driver's read-only mode, "
+                          f"or the hook gave {entry!r}; the hook must give a bool per transaction, "
+                          f"True only for a read-only one")
+        if isinstance(result, MeshResult) and result.outcome == "answered" and not added:
+            _fail(op, "read-only: the operation answered without opening a transaction the hook "
+                      "recorded, so its read-only mode cannot be shown")
+
+
 def check_graph_explore_contract(
     *,
     explore: MeshGraphExplore,
     fixture: ExploreFixture,
     read_audit: Callable[[], Sequence[RedactionRecord]],
+    read_only_transactions: Callable[[], Sequence[bool]],
 ) -> None:
     """Proves a :class:`~iagent_mesh.interfaces.MeshGraphExplore` keeps the spec's three
     conditions. ``read_audit`` returns every :class:`RedactionRecord` the implementation has
@@ -3190,7 +3239,14 @@ def check_graph_explore_contract(
     It also proves ``traverse`` is one hop (spec §4): its signature takes exactly ``initiator``,
     ``from_identity``, ``relationship`` and ``to_label`` (no depth, no ``*args``/``**kwargs``),
     and a walk from ``hub_uri`` does not reach ``far_uri``, two hops out.
+
+    ``read_only_transactions`` (required) returns one bool per transaction the implementation
+    has opened so far, oldest first: ``True`` when it ran in the driver's read-only mode (for
+    Neo4j, a session opened with ``default_access_mode=READ``, or ``execute_read``). Every call
+    to an operation fails with ``read-only:`` if it adds any entry that is not exactly ``True``,
+    if it answers and adds none, or if the list gets shorter.
     """
+    explore = _ReadOnlyProbe(explore, EXPLORE_OPERATIONS, read_only_transactions)
     f = fixture
     op_d, op_t, op_f, op_c = EXPLORE_OPERATIONS
 
@@ -3549,11 +3605,19 @@ def check_graph_route_reads_contract(
     reads: MeshGraphRouteReads,
     fixture: RouteReadsFixture,
     read_audit: Callable[[], Sequence[RedactionRecord]],
+    read_only_transactions: Callable[[], Sequence[bool]],
 ) -> None:
     """Proves a :class:`~iagent_mesh.interfaces.MeshGraphRouteReads` keeps C1, C2 and C3 and
     closes gaps G1-G6. ``read_audit`` returns every :class:`RedactionRecord` the implementation
     has written so far, oldest first; the check reads what each call added.
+
+    ``read_only_transactions`` (required) returns one bool per transaction the implementation
+    has opened so far, oldest first: ``True`` when it ran in the driver's read-only mode (for
+    Neo4j, a session opened with ``default_access_mode=READ``, or ``execute_read``). Every call
+    to an operation fails with ``read-only:`` if it adds any entry that is not exactly ``True``,
+    if it answers and adds none, or if the list gets shorter.
     """
+    reads = _ReadOnlyProbe(reads, ROUTE_READ_OPERATIONS, read_only_transactions)
     f = fixture
     op_find, op_closure, op_nb = ROUTE_READ_OPERATIONS[:3]
     stem = "graph.route"
