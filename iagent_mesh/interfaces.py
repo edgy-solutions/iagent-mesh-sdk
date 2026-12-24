@@ -2529,9 +2529,9 @@ class MeshGraphExplore(Protocol):
     the gate. ``count_accessible`` returns one number and is never cut short: a count that could
     not finish is ``failed``, never a smaller number.
 
-    Also from the spec, not tested by that check: every method runs in the driver's read-only
-    transaction mode, and ``traverse`` takes no depth, so a walk of more than one hop cannot be
-    asked for.
+    Also from the spec: every method runs in the driver's read-only transaction mode, which the
+    check tests through its ``read_only_transactions`` hook. Not tested by that check:
+    ``traverse`` takes no depth, so a walk of more than one hop cannot be asked for.
     """
 
     #: This interface answers one way, so its results carry no mode.
@@ -2760,9 +2760,11 @@ class MeshGraphRouteReads(Protocol):
     ``iagent_mesh.conformance.check_graph_route_reads_contract`` tests an implementation, from a
     fixture the implementer builds.
 
-    Also from the spec, not tested by that check: every method runs in the driver's read-only
-    transaction mode, and the ``fields`` of ``neighbours`` come from the same read as the page
-    and its total.
+    Also from the spec: every method runs in the driver's read-only transaction mode. That
+    check tests it through its ``read_only_transactions`` hook for ``find``, ``closure`` and
+    ``has_neighbours``; for ``neighbours``, whose own check takes no such hook, it is not yet
+    tested. Not tested by any check: the ``fields`` of ``neighbours`` come from the same read
+    as the page and its total.
     """
 
     #: This interface answers one way, so its results carry no mode.

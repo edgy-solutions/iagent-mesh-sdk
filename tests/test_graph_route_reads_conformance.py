@@ -122,7 +122,27 @@ def _fixture(**over) -> RouteReadsFixture:
     return RouteReadsFixture(**args)
 
 
-class _R:
+class _ReadOnlyRecorder:
+    """Base-class bookkeeping: every public operation records one transaction, ``True`` for
+    the driver's read-only mode. A defect subclass that overrides an operation is still covered;
+    one that opens a write transaction appends ``False`` itself."""
+
+    _OPS = tuple(op.rsplit(".", 1)[-1] for op in ROUTE_READ_OPERATIONS)
+    _silent_ops: tuple = ()
+
+    def __getattribute__(self, name):
+        attr = object.__getattribute__(self, name)
+        if name not in _ReadOnlyRecorder._OPS or name in object.__getattribute__(self, "_silent_ops"):
+            return attr
+
+        def recorded(*a, **k):
+            self.__dict__.setdefault("txns", []).append(True)
+            return attr(*a, **k)
+
+        return recorded
+
+
+class _R(_ReadOnlyRecorder):
     """The reference implementation. Small hooks (``_person``, ``_record``, ``_encode``,
     ``_resume`` and the rest) are where a defect subclass breaks exactly one thing."""
 
@@ -325,7 +345,8 @@ class _R:
 
 def _run(reads, fixture: Optional[RouteReadsFixture] = None) -> None:
     check_graph_route_reads_contract(reads=reads, fixture=fixture or _fixture(),
-                                     read_audit=lambda: list(reads.audit))
+                                     read_audit=lambda: list(reads.audit),
+                                     read_only_transactions=lambda: list(reads.__dict__.get("txns", [])))
 
 
 def _pre(op: str) -> str:
@@ -1314,3 +1335,87 @@ def test_a_fixture_whose_lacking_entities_are_already_in_uri_order_is_refused():
     with pytest.raises(ConformanceFailure, match=r"fixture: absent_lacks_desc must not already "
                                                  r"be in uri order"):
         _run(_R(), _fixture(absent_lacks_desc=sorted([G_NEW, G_OLD])))
+
+
+# ── read-only transactions: the check's hook ────────────────────────────────────────────────
+
+
+def _defect(base, op_name, *, record):
+    """A subclass whose ``op_name`` does ``record(self, initiator)`` before the real call."""
+    real = getattr(base, op_name)
+
+    def method(self, initiator, *a, **k):
+        record(self, initiator)
+        return real(self, initiator, *a, **k)
+
+    return type(f"{op_name}_defect", (base,), {op_name: method})
+
+
+def _txns(store):
+    return lambda: list(store.__dict__.setdefault("txns", []))
+
+
+@pytest.mark.parametrize("op", ROUTE_READ_OPERATIONS[:3])  # `neighbours` has its own check
+def test_read_only_an_operation_that_opens_a_write_transaction_is_caught(op):
+    store = _defect(_R, op.rsplit(".", 1)[-1],
+                    record=lambda s, who: s.txns.append(False))()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert op in str(e.value)
+
+
+def test_read_only_a_call_that_opens_a_write_then_a_read_transaction_is_caught():
+    # The docs say ANY entry a call adds that is not exactly True fails, not only the last one:
+    # a cache upsert in a write transaction followed by the read in a read-only one is caught.
+    op = ROUTE_READ_OPERATIONS[0]
+    store = _defect(_R, op.rsplit(".", 1)[-1],
+                    record=lambda s, who: s.txns.extend([False, True]))()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert op in str(e.value)
+
+
+@pytest.mark.parametrize("op", ROUTE_READ_OPERATIONS[:3])  # `neighbours` has its own check
+def test_read_only_an_operation_that_answers_without_a_recorded_transaction_is_caught(op):
+    name = op.rsplit(".", 1)[-1]
+    store = type("Silent", (_R,), {"_silent_ops": (name,)})()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert op in str(e.value)
+
+
+@pytest.mark.parametrize("op", ROUTE_READ_OPERATIONS[:3])  # `neighbours` has its own check
+def test_read_only_a_hook_that_gives_strings_not_bools_is_caught(op):
+    store = _R()
+    with pytest.raises(ConformanceFailure, match="read-only"):
+        check_graph_route_reads_contract(reads=store, fixture=_fixture(), read_audit=lambda: list(store.audit),
+                                     read_only_transactions=lambda: ["READ"] * len(_txns(store)()))
+
+
+@pytest.mark.parametrize("op", ROUTE_READ_OPERATIONS[:3])  # `neighbours` has its own check
+def test_read_only_a_refused_call_that_records_a_write_transaction_is_caught(op):
+    def record(s, who):
+        if who.kind != "person":
+            s.txns.append(False)
+
+    store = _defect(_R, op.rsplit(".", 1)[-1], record=record)()
+    with pytest.raises(ConformanceFailure, match="read-only"):
+        _run(store)
+
+
+def test_read_only_a_hook_whose_list_shrinks_is_caught():
+    store = _R()
+    with pytest.raises(ConformanceFailure, match=r"read-only: .*shorter"):
+        check_graph_route_reads_contract(reads=store, fixture=_fixture(), read_audit=lambda: list(store.audit),
+                                     read_only_transactions=_shrinking(store))
+
+
+def _shrinking(store):
+    """A hook that reports two phantom entries on its first call, then only the real ones."""
+    calls = []
+
+    def hook():
+        calls.append(1)
+        t = list(store.__dict__.setdefault("txns", []))
+        return t + [True, True] if len(calls) == 1 else t
+    return hook
