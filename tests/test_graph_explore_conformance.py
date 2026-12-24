@@ -707,6 +707,42 @@ def test_one_hop_a_traverse_taking_kwargs_is_caught():
         _check(Open())
 
 
+@pytest.mark.parametrize("dropped", ["to_label", "relationship"])
+def test_one_hop_a_traverse_that_lacks_a_spec_parameter_is_caught(dropped):
+    # Nothing else in the check passes relationship= or to_label=, so the signature check is the
+    # only guard on a traverse that drops a spec'd filter.
+    if dropped == "to_label":
+        class Lacking(_Explore):
+            def traverse(self, initiator, *, from_identity, relationship=None):
+                return super().traverse(initiator, from_identity=from_identity)
+    else:
+        class Lacking(_Explore):
+            def traverse(self, initiator, *, from_identity, to_label=None):
+                return super().traverse(initiator, from_identity=from_identity)
+
+    with pytest.raises(ConformanceFailure, match=rf"one hop: .* lacks \['{dropped}'\]"):
+        _check(Lacking())
+
+
+@pytest.mark.parametrize("subject", ["alice", "bob"])
+def test_one_hop_a_traverse_that_walks_two_hops_for_one_person_only_is_caught(subject):
+    # A policy that widens one person's walk: each person's hub walk must be checked on its own.
+    class TwoHopsForOne(_Explore):
+        def traverse(self, initiator, *, from_identity, relationship=None, to_label=None):
+            first = super().traverse(initiator, from_identity=from_identity)
+            if initiator.subject != subject or first.outcome != "answered":
+                return first
+            near = {i.uri for i in first.rows[0].items}
+            for u in list(near):
+                nxt = super().traverse(initiator, from_identity=u)
+                if nxt.outcome == "answered":
+                    near |= {i.uri for i in nxt.rows[0].items}
+            return self._ids(sorted(near))
+
+    with pytest.raises(ConformanceFailure, match=r"one hop: a walk from hub_uri reached far_uri"):
+        _check(TwoHopsForOne())
+
+
 def test_a_fixture_whose_far_uri_is_not_a_neighbour_of_visible_uri_is_refused():
     f = _fixture()
     f.far_uri = SECRET_TASK  # a real entity, but no edge from VISIBLE reaches it
