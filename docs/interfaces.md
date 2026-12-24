@@ -1895,8 +1895,11 @@ cut_short_by)`. `cut_short_by` says how many more entities passed the gate than 
 and counts only entities that passed. `count_accessible` is never cut short: a count that could
 not finish is `failed`.
 
-`traverse` takes no depth, so more than one hop cannot be asked for. Implementations run every
-read in the driver's read-only transaction mode.
+`traverse` takes no depth, so more than one hop cannot be asked for. The conformance check tests
+this: `traverse`'s signature must be exactly `initiator`, `from_identity`, `relationship` and
+`to_label` (no extra parameter, no `*args` or `**kwargs`), and a walk from `hub_uri` must not
+reach `far_uri`, an entity two hops out. Implementations run every read in the driver's
+read-only transaction mode; the check does not test that.
 
 `discover(initiator, *, label, name_contains=None)`, identities, gated before row construction:
 
@@ -1936,8 +1939,9 @@ gated too:
 
 Conformance: `check_graph_explore_contract(explore=..., fixture=ExploreFixture(...), read_audit=...)`.
 The fixture is the implementer's own: a visible entity, a hidden one, a hub joined to both, an
-absent uri, three name filters, two people, and a second label holding more readable entities
-than `RESULT_CAP`. The check refuses a fixture that cannot tell a
+absent uri, three name filters, two people, a second label holding more readable entities
+than `RESULT_CAP`, and `far_uri` (required): an entity one hop from the visible one, not a
+neighbour of the hub, readable by both people and under a third label. The check refuses a fixture that cannot tell a
 gate from no gate before trusting it.
 
 Code-only reads that route code needs beyond these four are in section 11.

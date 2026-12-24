@@ -47,6 +47,8 @@ BOB = Initiator(subject="bob", kind="person")  # reads everything
 LABEL = "Program"
 VISIBLE, HIDDEN, HUB, ABSENT = "urn:p:apollo", "urn:p:zephyr", "urn:hub:1", "urn:p:never"
 
+FAR = "urn:m:far"  # one hop from VISIBLE, two from HUB, under its own label
+
 CROWDED = "Task"  # more entities alice may read than the cap, and one she may not
 TASKS = ["urn:t:1", "urn:t:2", "urn:t:3"]
 SECRET_TASK = "urn:t:secret"
@@ -56,10 +58,12 @@ ENTITIES = {
     VISIBLE: {"label": LABEL, "name": "Apollo", "budget": 10},
     HIDDEN: {"label": LABEL, "name": "Zephyr", "budget": 99},
     HUB: {"label": "Portfolio", "name": "Hub"},
+    FAR: {"label": "Milestone", "name": "Far"},
     **{t: {"label": CROWDED, "name": f"Task {t[-1]}"} for t in TASKS + [SECRET_TASK]},
 }
-EDGES = {HUB: [VISIBLE, HIDDEN]}
-GRANTS = {"alice": {VISIBLE, HUB, *TASKS}, "bob": {VISIBLE, HIDDEN, HUB, *TASKS, SECRET_TASK}}
+EDGES = {HUB: [VISIBLE, HIDDEN], VISIBLE: [FAR]}
+GRANTS = {"alice": {VISIBLE, HUB, FAR, *TASKS},
+          "bob": {VISIBLE, HIDDEN, HUB, FAR, *TASKS, SECRET_TASK}}
 
 D, T, F, C = EXPLORE_OPERATIONS
 
@@ -69,6 +73,7 @@ def _fixture() -> ExploreFixture:
         label=LABEL, visible_uri=VISIBLE, hidden_uri=HIDDEN, hub_uri=HUB, absent_uri=ABSENT,
         visible_name="Apol", hidden_name="Zeph", empty_name="Nothing",
         reader=ALICE, full_reader=BOB, crowded_label=CROWDED, crowded_readable=len(TASKS),
+        far_uri=FAR,
     )
 
 
@@ -202,7 +207,7 @@ def test_a_fixture_naming_one_person_twice_is_refused():
         ExploreFixture(label=LABEL, visible_uri=VISIBLE, hidden_uri=HIDDEN, hub_uri=HUB,
                        absent_uri=ABSENT, visible_name="a", hidden_name="b", empty_name="c",
                        reader=ALICE, full_reader=ALICE, crowded_label=CROWDED,
-                       crowded_readable=len(TASKS))
+                       crowded_readable=len(TASKS), far_uri=FAR)
 
 
 # ── C1: gate before the answer is built ───────────────────────────────────────────────────
@@ -654,3 +659,67 @@ def test_caps_a_fixture_with_too_few_readable_entities_is_refused():
     with pytest.raises(ConformanceFailure, match=r"fixture: crowded_label must hold more"):
         check_graph_explore_contract(explore=store, fixture=fixture,
                                      read_audit=lambda: list(store.audit))
+
+
+# ── one hop: traverse takes no depth (spec §4) ───────────────────────────────────────────
+
+
+def _check(explore=None, fixture=None) -> None:
+    explore = explore or _Explore()
+    check_graph_explore_contract(explore=explore, fixture=fixture or _fixture(),
+                                 read_audit=lambda: explore.audit)
+
+
+def test_one_hop_a_traverse_that_walks_two_hops_is_caught():
+    class TwoHops(_Explore):
+        def traverse(self, initiator, *, from_identity, relationship=None, to_label=None):
+            first = super().traverse(initiator, from_identity=from_identity)
+            if first.outcome != "answered":
+                return first
+            near = {i.uri for i in first.rows[0].items}
+            for u in list(near):
+                nxt = super().traverse(initiator, from_identity=u)
+                if nxt.outcome == "answered":
+                    near |= {i.uri for i in nxt.rows[0].items}
+            return self._ids(sorted(near))
+
+    with pytest.raises(ConformanceFailure, match=r"one hop"):
+        _check(TwoHops())
+
+
+def test_one_hop_a_traverse_with_a_depth_parameter_is_caught():
+    class Deep(_Explore):
+        def traverse(self, initiator, *, from_identity, relationship=None, to_label=None,
+                     depth: int = 1):
+            return super().traverse(initiator, from_identity=from_identity)
+
+    with pytest.raises(ConformanceFailure, match=r"one hop"):
+        _check(Deep())
+
+
+def test_one_hop_a_traverse_taking_kwargs_is_caught():
+    class Open(_Explore):
+        def traverse(self, initiator, *, from_identity, relationship=None, to_label=None,
+                     **kwargs):
+            return super().traverse(initiator, from_identity=from_identity)
+
+    with pytest.raises(ConformanceFailure, match=r"one hop"):
+        _check(Open())
+
+
+def test_a_fixture_whose_far_uri_is_not_a_neighbour_of_visible_uri_is_refused():
+    f = _fixture()
+    f.far_uri = SECRET_TASK  # a real entity, but no edge from VISIBLE reaches it
+    with pytest.raises(ConformanceFailure, match=r"fixture"):
+        _check(fixture=f)
+
+
+@pytest.mark.parametrize("other", [VISIBLE, HIDDEN, HUB, ABSENT])
+def test_far_uri_equal_to_another_fixture_uri_is_refused(other):
+    with pytest.raises(ValueError, match=r"far_uri"):
+        ExploreFixture(
+            label=LABEL, visible_uri=VISIBLE, hidden_uri=HIDDEN, hub_uri=HUB, absent_uri=ABSENT,
+            visible_name="Apol", hidden_name="Zeph", empty_name="Nothing",
+            reader=ALICE, full_reader=BOB, crowded_label=CROWDED,
+            crowded_readable=len(TASKS), far_uri=other,
+        )

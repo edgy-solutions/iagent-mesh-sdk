@@ -6,6 +6,11 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Changed
+- `ExploreFixture` takes a required `far_uri`, an entity one hop from `visible_uri` and not a neighbour of `hub_uri`, and `check_graph_explore_contract` now fails a `traverse` whose signature accepts any parameter beyond `initiator`, `from_identity`, `relationship` and `to_label`, or whose walk from `hub_uri` reaches `far_uri`, so the spec's "no depth, one hop" rule is tested and no longer only stated.
+
 ## 0.9.35 — released 2026-12-24
 
 ### Added
