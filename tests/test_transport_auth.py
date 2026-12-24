@@ -538,6 +538,70 @@ def test_caller_for_log_directly():
     assert ta.caller_for_log(C("\ud800", True, "verified")) == "sha8=" + _sha8("\ud800")
 
 
+# --- the caller line's path is the route template, and claimed: is a closed list --------
+def test_the_path_is_the_route_template_never_the_path_as_sent(caplog):
+    """saf, 2026-12-24: a path can carry an identifier, so the line names the route template."""
+    import logging
+    fastapi = pytest.importorskip("fastapi")
+    starlette_test = pytest.importorskip("fastapi.testclient")
+    app = fastapi.FastAPI(dependencies=[fastapi.Depends(ta.make_transport_auth_dependency("engine-x"))])
+
+    @app.get("/items/{item_id}")
+    async def item(item_id: str):
+        return {"ok": True}
+
+    with caplog.at_level(logging.INFO, logger="iagent_mesh.transport_auth"):
+        r = starlette_test.TestClient(app).get("/items/zq-ident-0042")
+    assert r.status_code == 200
+    lines = [m for m in (x.getMessage() for x in caplog.records) if m.startswith("caller: ")]
+    assert lines == ["caller: none (absent, no mint attempted) posture=OBSERVE path=/items/{item_id}"], lines
+    assert "zq-ident-0042" not in caplog.text
+
+
+def _scope(path="/items/zq-ident-0042", headers=()):
+    return {"type": "http", "method": "GET", "scheme": "http", "server": ("t", 80),
+            "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in headers]}
+
+
+async def test_no_route_in_scope_is_unmatched(caplog):
+    """Without a matched route the line says `unmatched`, never the path as sent."""
+    import logging
+    starlette_requests = pytest.importorskip("starlette.requests")
+    dep = ta.make_transport_auth_dependency("engine-x")
+    with caplog.at_level(logging.INFO, logger="iagent_mesh.transport_auth"):
+        await dep(starlette_requests.Request(_scope()))
+    assert "path=unmatched" in caplog.text
+    assert "zq-ident-0042" not in caplog.text
+
+
+def test_route_for_log_directly():
+    class R:  # a request with only a scope
+        def __init__(self, scope): self.scope = scope
+    class Route:
+        path = "/v1/register"
+    assert ta.route_for_log(R({"route": Route()})) == "/v1/register"
+    assert ta.route_for_log(R({})) == "unmatched"
+    assert ta.route_for_log(R({"route": object()})) == "unmatched"
+
+
+@pytest.mark.parametrize("sent,logged", [
+    ("mint-failed:ServiceTokenError", "mint-failed:ServiceTokenError"),
+    ("mint-failed:KeyError", "mint-failed:KeyError"),
+    ("mint-failed:JSONDecodeError", "mint-failed:JSONDecodeError"),
+    ("mint-failed:ModuleNotFoundError", "mint-failed:ModuleNotFoundError"),
+    ("mint-failed:zq.person@example.test", "mint-failed:other"),
+    ("zq.person@example.test", "other"),
+    ("mint-failed:", "mint-failed:other"),
+])
+def test_claimed_is_a_closed_list(caplog, sent, logged):
+    """The header is caller-asserted free text: only listed values are printed as sent."""
+    line = _caller_line(caplog, _client_with_dependency(), {"X-Auth-Status": sent})
+    assert line.startswith(f"caller: none (absent, claimed:{logged}) "), line
+    if sent not in ta.CLAIMED_STATUSES:
+        assert "zq.person" not in caplog.text
+
+
 def test_the_diagnostic_header_can_never_authorize(monkeypatch):
     """X-Auth-Status is CALLER-ASSERTED and therefore unverifiable — the exact property that
     made the payload-written subject a spoofing surface. Legal to log, illegal to trust: a
