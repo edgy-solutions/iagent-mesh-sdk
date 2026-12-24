@@ -17,6 +17,7 @@ everything.
 """
 from __future__ import annotations
 
+import functools
 import inspect
 from typing import Optional, Sequence
 
@@ -47,6 +48,8 @@ BOB = Initiator(subject="bob", kind="person")  # reads everything
 LABEL = "Program"
 VISIBLE, HIDDEN, HUB, ABSENT = "urn:p:apollo", "urn:p:zephyr", "urn:hub:1", "urn:p:never"
 
+FAR = "urn:m:far"  # one hop from VISIBLE, two from HUB, under its own label
+
 CROWDED = "Task"  # more entities alice may read than the cap, and one she may not
 TASKS = ["urn:t:1", "urn:t:2", "urn:t:3"]
 SECRET_TASK = "urn:t:secret"
@@ -56,10 +59,12 @@ ENTITIES = {
     VISIBLE: {"label": LABEL, "name": "Apollo", "budget": 10},
     HIDDEN: {"label": LABEL, "name": "Zephyr", "budget": 99},
     HUB: {"label": "Portfolio", "name": "Hub"},
+    FAR: {"label": "Milestone", "name": "Far"},
     **{t: {"label": CROWDED, "name": f"Task {t[-1]}"} for t in TASKS + [SECRET_TASK]},
 }
-EDGES = {HUB: [VISIBLE, HIDDEN]}
-GRANTS = {"alice": {VISIBLE, HUB, *TASKS}, "bob": {VISIBLE, HIDDEN, HUB, *TASKS, SECRET_TASK}}
+EDGES = {HUB: [VISIBLE, HIDDEN], VISIBLE: [FAR]}
+GRANTS = {"alice": {VISIBLE, HUB, FAR, *TASKS},
+          "bob": {VISIBLE, HIDDEN, HUB, FAR, *TASKS, SECRET_TASK}}
 
 D, T, F, C = EXPLORE_OPERATIONS
 
@@ -69,6 +74,7 @@ def _fixture() -> ExploreFixture:
         label=LABEL, visible_uri=VISIBLE, hidden_uri=HIDDEN, hub_uri=HUB, absent_uri=ABSENT,
         visible_name="Apol", hidden_name="Zeph", empty_name="Nothing",
         reader=ALICE, full_reader=BOB, crowded_label=CROWDED, crowded_readable=len(TASKS),
+        far_uri=FAR,
     )
 
 
@@ -85,6 +91,8 @@ class _ReadOnlyRecorder:
         if name not in _ReadOnlyRecorder._OPS or name in object.__getattribute__(self, "_silent_ops"):
             return attr
 
+        # wraps keeps the operation's own signature visible to the one-hop rule.
+        @functools.wraps(attr)
         def recorded(*a, **k):
             self.__dict__.setdefault("txns", []).append(True)
             return attr(*a, **k)
@@ -224,7 +232,7 @@ def test_a_fixture_naming_one_person_twice_is_refused():
         ExploreFixture(label=LABEL, visible_uri=VISIBLE, hidden_uri=HIDDEN, hub_uri=HUB,
                        absent_uri=ABSENT, visible_name="a", hidden_name="b", empty_name="c",
                        reader=ALICE, full_reader=ALICE, crowded_label=CROWDED,
-                       crowded_readable=len(TASKS))
+                       crowded_readable=len(TASKS), far_uri=FAR)
 
 
 # ── C1: gate before the answer is built ───────────────────────────────────────────────────
@@ -686,6 +694,7 @@ def _defect(base, op_name, *, record):
     """A subclass whose ``op_name`` does ``record(self, initiator)`` before the real call."""
     real = getattr(base, op_name)
 
+    @functools.wraps(real)  # keeps the real signature, which the one-hop rule inspects
     def method(self, initiator, *a, **k):
         record(self, initiator)
         return real(self, initiator, *a, **k)
@@ -761,3 +770,104 @@ def _shrinking(store):
         t = list(store.__dict__.setdefault("txns", []))
         return t + [True, True] if len(calls) == 1 else t
     return hook
+
+
+# ── one hop: traverse takes no depth (spec §4) ───────────────────────────────────────────
+
+
+def _check(explore=None, fixture=None) -> None:
+    explore = explore or _Explore()
+    check_graph_explore_contract(explore=explore, fixture=fixture or _fixture(),
+                                 read_audit=lambda: explore.audit,
+                                 read_only_transactions=_txns(explore))
+
+
+def test_one_hop_a_traverse_that_walks_two_hops_is_caught():
+    class TwoHops(_Explore):
+        def traverse(self, initiator, *, from_identity, relationship=None, to_label=None):
+            first = super().traverse(initiator, from_identity=from_identity)
+            if first.outcome != "answered":
+                return first
+            near = {i.uri for i in first.rows[0].items}
+            for u in list(near):
+                nxt = super().traverse(initiator, from_identity=u)
+                if nxt.outcome == "answered":
+                    near |= {i.uri for i in nxt.rows[0].items}
+            return self._ids(sorted(near))
+
+    with pytest.raises(ConformanceFailure, match=r"one hop"):
+        _check(TwoHops())
+
+
+def test_one_hop_a_traverse_with_a_depth_parameter_is_caught():
+    class Deep(_Explore):
+        def traverse(self, initiator, *, from_identity, relationship=None, to_label=None,
+                     depth: int = 1):
+            return super().traverse(initiator, from_identity=from_identity)
+
+    with pytest.raises(ConformanceFailure, match=r"one hop"):
+        _check(Deep())
+
+
+def test_one_hop_a_traverse_taking_kwargs_is_caught():
+    class Open(_Explore):
+        def traverse(self, initiator, *, from_identity, relationship=None, to_label=None,
+                     **kwargs):
+            return super().traverse(initiator, from_identity=from_identity)
+
+    with pytest.raises(ConformanceFailure, match=r"one hop"):
+        _check(Open())
+
+
+@pytest.mark.parametrize("dropped", ["to_label", "relationship"])
+def test_one_hop_a_traverse_that_lacks_a_spec_parameter_is_caught(dropped):
+    # Nothing else in the check passes relationship= or to_label=, so the signature check is the
+    # only guard on a traverse that drops a spec'd filter.
+    if dropped == "to_label":
+        class Lacking(_Explore):
+            def traverse(self, initiator, *, from_identity, relationship=None):
+                return super().traverse(initiator, from_identity=from_identity)
+    else:
+        class Lacking(_Explore):
+            def traverse(self, initiator, *, from_identity, to_label=None):
+                return super().traverse(initiator, from_identity=from_identity)
+
+    with pytest.raises(ConformanceFailure, match=rf"one hop: .* lacks \['{dropped}'\]"):
+        _check(Lacking())
+
+
+@pytest.mark.parametrize("subject", ["alice", "bob"])
+def test_one_hop_a_traverse_that_walks_two_hops_for_one_person_only_is_caught(subject):
+    # A policy that widens one person's walk: each person's hub walk must be checked on its own.
+    class TwoHopsForOne(_Explore):
+        def traverse(self, initiator, *, from_identity, relationship=None, to_label=None):
+            first = super().traverse(initiator, from_identity=from_identity)
+            if initiator.subject != subject or first.outcome != "answered":
+                return first
+            near = {i.uri for i in first.rows[0].items}
+            for u in list(near):
+                nxt = super().traverse(initiator, from_identity=u)
+                if nxt.outcome == "answered":
+                    near |= {i.uri for i in nxt.rows[0].items}
+            return self._ids(sorted(near))
+
+    with pytest.raises(ConformanceFailure, match=r"one hop: a walk from hub_uri reached far_uri"):
+        _check(TwoHopsForOne())
+
+
+def test_a_fixture_whose_far_uri_is_not_a_neighbour_of_visible_uri_is_refused():
+    f = _fixture()
+    f.far_uri = SECRET_TASK  # a real entity, but no edge from VISIBLE reaches it
+    with pytest.raises(ConformanceFailure, match=r"fixture"):
+        _check(fixture=f)
+
+
+@pytest.mark.parametrize("other", [VISIBLE, HIDDEN, HUB, ABSENT])
+def test_far_uri_equal_to_another_fixture_uri_is_refused(other):
+    with pytest.raises(ValueError, match=r"far_uri"):
+        ExploreFixture(
+            label=LABEL, visible_uri=VISIBLE, hidden_uri=HIDDEN, hub_uri=HUB, absent_uri=ABSENT,
+            visible_name="Apol", hidden_name="Zeph", empty_name="Nothing",
+            reader=ALICE, full_reader=BOB, crowded_label=CROWDED,
+            crowded_readable=len(TASKS), far_uri=other,
+        )
