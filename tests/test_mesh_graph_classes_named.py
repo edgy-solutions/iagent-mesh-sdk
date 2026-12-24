@@ -408,6 +408,10 @@ class _Writer:
         self._gate(initiator, "graph.delete_node")
         return MeshWriteResult.written()
 
+    def edge_payloads(self, initiator, *, identity_filter, fields):
+        self._gate(initiator, "graph.edge_payloads")
+        return MeshResult.empty()
+
 
 _WRITES = {
     "write_edge": lambda w, i: w.write_edge(i, identity=_ID),
@@ -416,6 +420,7 @@ _WRITES = {
     "write_node": lambda w, i: w.write_node(i, label="L", id="1"),
     "has_node": lambda w, i: w.has_node(i, label="L", id="1"),
     "delete_node": lambda w, i: w.delete_node(i, label="L", id="1"),
+    "edge_payloads": lambda w, i: w.edge_payloads(i, identity_filter=_FILTER, fields=["note"]),
 }
 
 
