@@ -1357,6 +1357,17 @@ def test_read_only_an_operation_that_opens_a_write_transaction_is_caught(op):
     assert op in str(e.value)
 
 
+def test_read_only_a_call_that_opens_a_write_then_a_read_transaction_is_caught():
+    # The docs say ANY entry a call adds that is not exactly True fails, not only the last one:
+    # a cache upsert in a write transaction followed by the read in a read-only one is caught.
+    op = ROUTE_READ_OPERATIONS[0]
+    store = _defect(_R, op.rsplit(".", 1)[-1],
+                    record=lambda s, who: s.txns.extend([False, True]))()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert op in str(e.value)
+
+
 @pytest.mark.parametrize("op", ROUTE_READ_OPERATIONS)
 def test_read_only_an_operation_that_answers_without_a_recorded_transaction_is_caught(op):
     name = op.rsplit(".", 1)[-1]
