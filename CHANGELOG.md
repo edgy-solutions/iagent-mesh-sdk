@@ -6,7 +6,7 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## 0.9.35 — released 2026-12-23
+## 0.9.35 — released 2026-12-24
 
 ### Added
 - `iagent_mesh.select_exception` lets a repo declare its SPARQL SELECT exception as data with `declare_select_exception` and check conditions 1 and 2 against its source with `find_select_exception_findings` (or `assert_select_exception_holds`). A gated instance site names its gate as an importable `module:function` reference, the identity it checks (`person` or `declared_delegate`) and, optionally, the flag it depends on; `ungated_instance_sites` lists the sites condition 3 does not cover and `assert_gates_resolve` checks that each gate reference names a callable.
