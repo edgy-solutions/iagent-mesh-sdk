@@ -527,6 +527,10 @@ def test_caller_for_log_directly():
     assert ta.caller_for_log(C("svc:engine-o", True, "verified")) == "svc:engine-o"
     assert ta.caller_for_log(C("svc:engine-o", False, "no-verification-key")) == "sha8=" + _sha8("svc:engine-o")
     assert ta.caller_for_log(C(_PERSON, True, "verified")) == "sha8=" + _sha8(_PERSON)
+    # only the full `svc:` prefix is a service: an account that merely begins "svc" is a person
+    assert ta.caller_for_log(C("svcdesk@example.test", True, "verified")) == "sha8=" + _sha8("svcdesk@example.test")
+    # an empty claim is no account, and the gauge counts it as `none`, as the line always did
+    assert ta.caller_for_log(C("", False, "no-verification-key")) == "none"
     # the repr is a logging aid too, so it names the caller the same way
     assert repr(C(_PERSON, True, "verified")) == f"<caller sha8={_sha8(_PERSON)} verified=True (verified)>"
     assert repr(C("svc:engine-o", True, "verified")) == "<caller svc:engine-o verified=True (verified)>"

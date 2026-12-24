@@ -259,7 +259,7 @@ def announce(component: str = "mesh-tool") -> str:
 def caller_for_log(caller: "CallerIdentity") -> str:
     """How the caller line names a caller: never a person's account in clear.
 
-    * no ``authz_id``: ``none``, the migration gauge's value, unchanged;
+    * no ``authz_id``, or an empty one: ``none``, the migration gauge's value, as before;
     * a VERIFIED service (``svc:<name>``): the name in clear. An operator needs it, and it is not
       a person's data;
     * anything else, a person's account or an unverified claim (which the caller typed and which
@@ -271,7 +271,7 @@ def caller_for_log(caller: "CallerIdentity") -> str:
     for one caller carry the same value. ``str()`` because an unverified claim need not be a string.
     """
     who = caller.authz_id
-    if who is None:
+    if not who:
         return "none"
     if caller.verified and isinstance(who, str) and who.startswith("svc:"):
         return who
