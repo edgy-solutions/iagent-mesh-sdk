@@ -28,8 +28,11 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
+
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from .ingest import ArtifactRevision
 from .interfaces import (
@@ -39,6 +42,9 @@ from .interfaces import (
     EXPLORE_OPERATIONS,
     ROUTE_READ_OPERATIONS,
     ClosureStep,
+    CountedPage,
+    EntityFields,
+    EntityIdentity,
     CursorRefused,
     DelegateIdentityRefused,
     EdgeIdentity,
@@ -66,6 +72,8 @@ __all__ = [
     "assert_fixture_discriminates",
     "check_offline",
     "check_mesh_graph_service_read_reveals_no_instance",
+    "ClassesNamedFixture",
+    "check_mesh_graph_classes_named_contract",
     "check_live",
     "check_ontology_contract",
     "check_writer_offline",
@@ -105,6 +113,8 @@ __all__ = [
     "check_graph_route_reads_contract",
     "ClassEdgesFixture",
     "check_mesh_graph_class_edges_contract",
+    "NeighboursFixture",
+    "check_graph_route_reads_neighbours_contract",
 ]
 
 
@@ -253,9 +263,9 @@ def check_mesh_graph_service_read_reveals_no_instance(
 ) -> None:
     """A service-identity schema read answers from schema only: no instance identifier appears.
 
-    ``operations`` maps each of the seven ``MESH_GRAPH_SERVICE_READS`` names to a call taking an
+    ``operations`` maps each of the eight ``MESH_GRAPH_SERVICE_READS`` names to a call taking an
     initiator; the keys must equal that set exactly, because an implementation of the Protocol
-    implements all seven and a partial list is how the arm gets skipped.
+    implements all eight and a partial list is how the arm gets skipped.
 
     ``instance_identifiers`` are instance identifiers the fixture store really holds. The
     fixture calls for ``labels_for`` and ``ancestors_batch`` should pass some of them in as
@@ -268,12 +278,17 @@ def check_mesh_graph_service_read_reveals_no_instance(
 
     Every row of every service read is scanned deeply, and by SUBSTRING, so an identifier written
     inside a label or inside a JSON string such as ``slots`` is caught.
+
+    ONE EXCEPTION, by design: ``classes_named`` echoes the caller's own input in each row's
+    ``name``, and the fixture is told to pass an instance uri in. The echo is the caller's own
+    string, not something the store revealed, so for that read only the other fields of a row
+    (``uris``) are scanned.
     """
     arm = "check_mesh_graph_service_read_reveals_no_instance"
     expected = set(MESH_GRAPH_SERVICE_READS)
     given = set(operations)
     if given != expected:
-        _fail(arm, f"operations must be exactly the seven schema reads; missing "
+        _fail(arm, f"operations must be exactly the eight schema reads; missing "
                    f"{sorted(expected - given)}, extra {sorted(given - expected)}")
     ids = list(instance_identifiers)
     if not ids:
@@ -302,7 +317,11 @@ def check_mesh_graph_service_read_reveals_no_instance(
                         "reads")
         if not isinstance(out, MeshResult):
             _fail(name, f"returned {type(out).__name__} to a service, not MeshResult")
-        for text in _strings_in(list(out.rows)):
+        scanned = list(out.rows)
+        if name == "classes_named":
+            scanned = [{k: v for k, v in r.items() if k != "name"} if isinstance(r, Mapping) else r
+                       for r in scanned]
+        for text in _strings_in(scanned):
             for ident in ids:
                 if ident in text:
                     _fail(name, f"a service read revealed instance identifier {ident!r} "
@@ -312,6 +331,255 @@ def check_mesh_graph_service_read_reveals_no_instance(
     if not answered_any:
         _fail(arm, "no service read answered with a row, so the arm proved nothing; give the "
                    "fixture schema content at least one read returns")
+
+
+# ── classes_named, ordered 2026-12-22 ───────────────────────────────────────────────────────
+
+
+class ClassesNamedFixture(BaseModel):
+    """What :func:`check_mesh_graph_classes_named_contract` needs from the implementer's store.
+
+    A CURIE is ``prefix:Local``; it matches a class whose uri ends with ``/prefix#Local``. The
+    store must hold exactly these, besides anything else the implementer likes:
+
+    - ``class_uri``: a class, labelled; and ``unique_curie``, matching only ``unique_curie_uri``,
+      another labelled class.
+    - ``ambiguous_curie``: matches two classes in two namespaces, ``ambiguous_uris``.
+    - ``shadowed_curie``: matches the class ``shadowed_class_uri`` AND ends the uri of the
+      INSTANCE ``shadowed_instance_uri``. The read must return the class and not the instance.
+    - ``instance_only_curie``: ends only the uri of the instance ``instance_only_uri``; no class.
+    - ``unlabelled_class_uri``: a class with no label.
+    - ``lookalike_curie``: no class ends in ``/prefix#Local``, but the class ``lookalike_uri``
+      ends in ``xprefix#Local`` (the same local part, a namespace that merely ends in the
+      prefix's letters).
+    - ``iri_name``: contains ``"://"``, equals no class, and its tail is some class's
+      ``/prefix#Local``.
+    - ``bare_local``: a name with no colon whose text is the local part of ``unique_curie``, so a
+      class ends in ``#<bare_local>``; and ``blank_side_name``: ``":<Local>"`` with a blank prefix,
+      same local part. Each matches by equality only, so each returns no class.
+    - ``absent_name``: names nothing.
+
+    Frozen. The model refuses a set of values that could not tell a defect from a correct read.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    class_uri: str
+    unique_curie: str
+    unique_curie_uri: str
+    ambiguous_curie: str
+    ambiguous_uris: tuple[str, str]
+    shadowed_curie: str
+    shadowed_class_uri: str
+    shadowed_instance_uri: str
+    instance_only_curie: str
+    instance_only_uri: str
+    unlabelled_class_uri: str
+    lookalike_curie: str
+    lookalike_uri: str
+    iri_name: str
+    iri_tail_class_uri: str
+    bare_local: str
+    blank_side_name: str
+    absent_name: str
+
+    @staticmethod
+    def _split(curie: str) -> tuple[str, str]:
+        prefix, _, local = curie.partition(":")
+        return prefix, local
+
+    @model_validator(mode="after")
+    def _discriminates(self) -> "ClassesNamedFixture":
+        curies = {
+            "unique_curie": (self.unique_curie, self.unique_curie_uri),
+            "ambiguous_curie": (self.ambiguous_curie, self.ambiguous_uris[0]),
+            "ambiguous_curie (second)": (self.ambiguous_curie, self.ambiguous_uris[1]),
+            "shadowed_curie (class)": (self.shadowed_curie, self.shadowed_class_uri),
+            "shadowed_curie (instance)": (self.shadowed_curie, self.shadowed_instance_uri),
+            "instance_only_curie": (self.instance_only_curie, self.instance_only_uri),
+            "iri_name's tail": (None, self.iri_tail_class_uri),
+        }
+        for label, (curie, uri) in curies.items():
+            if curie is None:
+                continue
+            if "://" in curie or ":" not in curie:
+                raise ValueError(f"{label}: {curie!r} must be a prefix:Local CURIE, not an IRI")
+            prefix, local = self._split(curie)
+            if not prefix.strip() or not local.strip():
+                raise ValueError(f"{label}: {curie!r} has a blank side")
+            if not uri.endswith(f"/{prefix}#{local}"):
+                raise ValueError(f"{label}: {uri!r} does not end in '/{prefix}#{local}'")
+        lp, ll = self._split(self.lookalike_curie)
+        if not self.lookalike_uri.endswith(f"x{lp}#{ll}") or self.lookalike_uri.endswith(
+            f"/{lp}#{ll}"
+        ):
+            raise ValueError("lookalike_uri must end in 'x<prefix>#<Local>' and not '/<prefix>#<Local>'")
+        if "://" not in self.iri_name:
+            raise ValueError("iri_name must contain '://'")
+        _, ulocal = self._split(self.unique_curie)
+        if ":" in self.bare_local or self.bare_local != ulocal:
+            raise ValueError("bare_local must have no colon and be unique_curie's local part")
+        bp, bl = self._split(self.blank_side_name)
+        if ":" not in self.blank_side_name or bp.strip() or bl != ulocal:
+            raise ValueError("blank_side_name must be ':<Local>' with unique_curie's local part")
+        tail = self.iri_tail_class_uri.rsplit("/", 1)[-1]
+        if "#" not in tail or not self.iri_name.endswith(f"/{tail}") or (
+            self.iri_name == self.iri_tail_class_uri
+        ):
+            raise ValueError("iri_name must end in iri_tail_class_uri's '/<prefix>#<Local>' and "
+                             "differ from it")
+        if "://" in self.absent_name or self.absent_name == self.class_uri:
+            raise ValueError("absent_name must name nothing")
+        if self.ambiguous_uris[0] == self.ambiguous_uris[1]:
+            raise ValueError("ambiguous_uris must be two different classes")
+        # the discriminations: each pair must present differently or a defect passes unseen
+        for label, a, b in (
+            ("shadowed class vs instance", self.shadowed_class_uri, self.shadowed_instance_uri),
+            ("lookalike vs real namespace", self.lookalike_uri, self.unique_curie_uri),
+            ("iri_name vs the class it looks like", self.iri_name, self.iri_tail_class_uri),
+        ):
+            assert_fixture_discriminates(label, a, b)
+        return self
+
+
+_VALIDATION_CASES: tuple[tuple[str, Any], ...] = (
+    ("an empty names", []),
+    ("a bare str as names", "abc"),
+    ("bytes as names", b"abc"),
+    ("a non-str entry", ["ok:Name", 7]),
+    ("a blank entry", ["ok:Name", "   "]),
+    ("an empty-string entry", [""]),
+)
+
+
+def check_mesh_graph_classes_named_contract(*, graph: Any, fixture: ClassesNamedFixture) -> None:
+    """Proves ``graph.classes_named`` keeps the matching rule, answers a service and refuses a
+    delegate. Every failure names ``graph.classes_named``."""
+    op = "graph.classes_named"
+    f = fixture
+    person = Initiator(subject="conformance-person", kind="person")
+    service = Initiator(subject="conformance-service", kind="service")
+    delegate = Initiator(
+        subject="conformance-delegate", kind="delegate", on_behalf_of="conformance-person"
+    )
+
+    def ask(names: Sequence[str], who: Initiator = service) -> dict[str, list[str]]:
+        try:
+            out = graph.classes_named(who, names)
+        except (ServiceIdentityRefused, DelegateIdentityRefused):
+            _fail(op, f"identity: refused a {who.kind.upper()}. classes_named is a schema read "
+                      f"admitted for a person and for a service (2026-12-22)")
+        if not isinstance(out, MeshResult):
+            _fail(op, f"returned {type(out).__name__}, not MeshResult")
+        if out.outcome != "answered":
+            _fail(op, f"outcome: asked {list(names)!r} of the fixture store and got "
+                      f"{out.outcome!r} ({out.detail!r}); absence is an answer, so a store that "
+                      f"was asked answers with a row per name")
+        by_name: dict[str, list[str]] = {}
+        order: list[str] = []
+        for r in out.rows:
+            if not isinstance(r, Mapping) or set(r) != {"name", "uris"}:
+                _fail(op, f"rows: each row must be exactly {{'name', 'uris'}}, got {r!r}")
+            if not isinstance(r["uris"], list) or any(not isinstance(u, str) for u in r["uris"]):
+                _fail(op, f"rows: 'uris' must be a list of str, got {r['uris']!r}")
+            order.append(r["name"])
+            by_name[r["name"]] = r["uris"]
+        distinct = list(dict.fromkeys(names))
+        if len(order) != len(set(order)):
+            _fail(op, f"duplicate row: names {list(names)!r} gave rows {order!r}, one row per "
+                      f"DISTINCT name")
+        if set(order) != set(distinct):
+            _fail(op, f"missing row: names {distinct!r} gave rows for {order!r}; every name "
+                      f"gets its row, an unmatched one with 'uris': []")
+        if order != distinct:
+            _fail(op, f"row order: rows came as {order!r}, not in the order the names first "
+                      f"appear ({distinct!r})")
+        return by_name
+
+    def expect(name: str, uris: Sequence[str], what: str) -> None:
+        got = ask([name])[name]
+        if got != list(uris):
+            _fail(op, f"{what}: {name!r} returned {got!r}, expected {list(uris)!r}")
+
+    # a. an exact class uri
+    expect(f.class_uri, [f.class_uri], "exact: an exact class uri returns that uri alone")
+    # b. a CURIE matching one class
+    expect(f.unique_curie, [f.unique_curie_uri], "curie: a CURIE matching one class")
+    # h. duplicates, order, and a row for a name that matches nothing. This runs before any
+    # single-name call, so a store that drops an unmatched row shows as a missing row while other
+    # names in the same call still match.
+    ask([f.class_uri, f.absent_name, f.class_uri, f.unique_curie, f.absent_name])
+    expect(f.absent_name, [], "absent: a name that names nothing gets a row with 'uris': []")
+    # g. an IRI is never suffix-matched
+    expect(f.iri_name, [], "iri suffix: a name with '://' matched by suffix; it matches by "
+                           "equality only")
+    # c. a CURIE matching two classes, sorted
+    got = ask([f.ambiguous_curie])[f.ambiguous_curie]
+    if sorted(got) == sorted(f.ambiguous_uris) and got != sorted(f.ambiguous_uris):
+        _fail(op, f"unsorted: {f.ambiguous_curie!r} returned {got!r}; 'uris' is sorted")
+    expect(f.ambiguous_curie, sorted(f.ambiguous_uris),
+           "ambiguous: a CURIE matching two classes returns both, sorted")
+    # d. saf's control: only a class is ever a candidate
+    expect(f.shadowed_curie, [f.shadowed_class_uri],
+           "instance shadow: the CURIE ends a class and an instance, and must return the class "
+           "alone")
+    expect(f.instance_only_curie, [],
+           "instance only: a CURIE that only an instance ends in must return no class")
+    expect(f.shadowed_instance_uri, [],
+           "instance exact (shadowed): an instance's own uri must return no class")
+    expect(f.instance_only_uri, [],
+           "instance exact (instance only): an instance's own uri must return no class")
+    # e. an unlabelled class
+    expect(f.unlabelled_class_uri, [f.unlabelled_class_uri],
+           "unlabelled: a class with no label is still found")
+    # f. a lookalike namespace
+    expect(f.lookalike_curie, [],
+           "unanchored suffix: the CURIE matched a namespace that merely ends in the prefix's "
+           "letters")
+    # a name with no colon, or a blank side, matches by equality only
+    expect(f.bare_local, [],
+           "bare local: a name with no colon matched by suffix; it matches by equality only")
+    expect(f.blank_side_name, [],
+           "blank side: a name with a blank side of the colon matched by suffix; it matches by "
+           "equality only")
+    # i. validation, after the identity check, before any read
+    for what, bad in _VALIDATION_CASES:
+        try:
+            graph.classes_named(service, bad)
+        except ValueError:
+            pass
+        except (ServiceIdentityRefused, DelegateIdentityRefused):
+            _fail(op, f"identity: refused a service while validating {what}")
+        except Exception as e:  # noqa: BLE001 - the type is the thing under test
+            _fail(op, f"validation: {what} raised {type(e).__name__}, and must raise ValueError")
+        else:
+            _fail(op, f"validation: {what} must raise ValueError, and it did not")
+    # j. identities
+    ask([f.class_uri], person)
+    try:
+        graph.classes_named(delegate, [f.class_uri])
+    except DelegateIdentityRefused:
+        pass
+    except ServiceIdentityRefused:
+        _fail(op, "identity: refused a delegate with ServiceIdentityRefused, which names the "
+                  "wrong condition")
+    else:
+        _fail(op, "identity: admitted a DELEGATE. A schema read admits a person or a service "
+                  "and refuses a delegate")
+    # validation comes AFTER the identity check: a delegate with bad names is refused as a
+    # delegate, not told its names are bad
+    try:
+        graph.classes_named(delegate, [])
+    except DelegateIdentityRefused:
+        pass
+    except ValueError:
+        _fail(op, "identity order: validated the names before the identity check; a delegate "
+                  "with bad names must be refused as a delegate")
+    except ServiceIdentityRefused:
+        _fail(op, "identity: refused a delegate with ServiceIdentityRefused, which names the "
+                  "wrong condition")
+    else:
+        _fail(op, "identity: admitted a DELEGATE that sent bad names")
 
 
 # ── the write-half offline arm, ruled 2026-09-27 ────────────────────────────────────────────
@@ -3311,7 +3579,7 @@ def check_graph_route_reads_contract(
     """
     reads = _ReadOnlyProbe(reads, ROUTE_READ_OPERATIONS, read_only_transactions)
     f = fixture
-    op_find, op_closure, op_nb = ROUTE_READ_OPERATIONS
+    op_find, op_closure, op_nb = ROUTE_READ_OPERATIONS[:3]
     stem = "graph.route"
 
     # ── declarations: set by the engine's owner, never defaulted ──────────────────────────
@@ -4006,4 +4274,447 @@ def check_mesh_graph_class_edges_contract(
         except Exception as exc:  # noqa: BLE001
             _fail(op, f"{name} was refused with {type(exc).__name__}, not {refusal.__name__}")
         _fail(op, f"accepted {name} identity. class_edges is person-only and is not one of "
-                  "the seven service reads")
+                  "the eight service reads")
+
+
+# ── check_graph_route_reads_neighbours_contract, no engine implements this yet — MeshGraphRouteReads.neighbours ─
+# One hop in either direction, paged by offset with a total. C1 at both ends, C2 and C3 as for
+# the other route reads. Kept apart from RouteReadsFixture so existing fixtures keep passing. ───
+
+
+@dataclass(frozen=True)
+class NeighboursFixture:
+    """What :func:`check_graph_route_reads_neighbours_contract` needs from the implementer's store.
+
+    Two people, ``reader`` and ``full_reader`` (``kind="person"``): ``full_reader`` may read
+    everything below, ``reader`` may not read what is called hidden. Everything is under
+    ``relationship`` and ``label`` unless it says otherwise. ``absent_uri`` names no entity.
+    Sizes are measured against the implementation's own ``RESULT_CAP``.
+
+    - ``start``: a readable entity. ``in_expected`` are the readable entities with ``label`` that
+      have a ``relationship`` edge TO ``start`` (one of them, ``double_edge_uri``, has two such
+      edges); ``out_expected`` the readable ones ``start`` has an edge TO. The two sets are
+      disjoint and neither is empty. ``hidden_in_uri`` is a hidden entity with ``label`` that has
+      an edge TO ``start``; ``hidden_out_uri`` a hidden entity with ``label`` that ``start`` has
+      an edge TO. The gate is checked at both ends, in either direction.
+    - ``other_relationship``: a different relationship. ``other_relationship_uris`` are readable
+      entities with ``label`` joined to ``start`` by it, in either direction, and by
+      ``relationship`` in neither.
+    - ``other_label``: a different label. ``other_label_uris`` are readable entities with it,
+      joined to ``start`` by ``relationship``, in either direction.
+    - ``start_with_only_hidden``: readable; its only neighbour with ``label`` by ``relationship``
+      is hidden and points TO it, and it points to none.
+    - ``hidden_start``: ``reader`` may not read it; a readable entity points TO it.
+    - ``crowd_start``: readable. ``crowd_expected`` are the readable entities with ``label`` that
+      have an edge TO it, in uri order, more than ``RESULT_CAP`` of them. ``crowd_hidden_uri`` is
+      a hidden one that sorts BEFORE all of them by uri, so a read that gates after the offset
+      shows.
+    - ``order_property``: declared in ``ORDER_PROPERTIES[label]``. ``crowd_order_desc`` and
+      ``crowd_order_asc`` are ``crowd_expected`` in the order that property gives, descending and
+      ascending: ties by uri ascending, an entity without the property last in both. The
+      fixture needs a tie and a missing value for the order check to mean anything.
+    - ``undeclared_property``: not in ``ORDER_PROPERTIES[label]`` or ``FIELD_PROPERTIES[label]``.
+    - ``field_property``: declared in ``FIELD_PROPERTIES[label]``. ``with_field_uri`` and
+      ``without_field_uri`` are two of ``in_expected``: the first has ``field_property`` with the
+      value ``field_value`` (not ``None``), the second lacks it.
+
+    The check refuses a fixture that cannot tell a gate from no gate, before it trusts it.
+    """
+
+    reader: Initiator
+    full_reader: Initiator
+    absent_uri: str
+    relationship: str
+    label: str
+    start: str
+    in_expected: tuple
+    out_expected: tuple
+    double_edge_uri: str
+    hidden_in_uri: str
+    hidden_out_uri: str
+    other_relationship: str
+    other_relationship_uris: tuple
+    other_label: str
+    other_label_uris: tuple
+    start_with_only_hidden: str
+    hidden_start: str
+    crowd_start: str
+    crowd_expected: tuple
+    crowd_hidden_uri: str
+    order_property: str
+    crowd_order_desc: tuple
+    crowd_order_asc: tuple
+    undeclared_property: str
+    field_property: str
+    field_value: object
+    with_field_uri: str
+    without_field_uri: str
+
+    def __post_init__(self) -> None:
+        if self.reader.kind != "person" or self.full_reader.kind != "person":
+            raise ValueError("reader and full_reader must both be people")
+        if self.reader.subject == self.full_reader.subject:
+            raise ValueError("reader and full_reader must be two different people")
+
+
+def check_graph_route_reads_neighbours_contract(
+    *,
+    reads: MeshGraphRouteReads,
+    fixture: NeighboursFixture,
+    read_audit: Callable[[], Sequence[RedactionRecord]],
+) -> None:
+    """Proves ``reads.neighbours`` keeps C1, C2 and C3, reads the right direction, pages by offset
+    with a total, orders as ``find`` does, and validates before it reads. ``read_audit`` returns
+    every :class:`RedactionRecord` the implementation has written so far, oldest first.
+    """
+    f = fixture
+    op = ROUTE_READ_OPERATIONS[3]
+    stem = "graph.route"
+
+    # ── declarations ──────────────────────────────────────────────────────────────────────
+    cap = getattr(reads, "RESULT_CAP", None)
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+        _fail(stem, f"declarations: the implementation must declare RESULT_CAP, an int of 1 or "
+                    f"more; got {cap!r}")
+    if not isinstance(getattr(reads, "ORDER_PROPERTIES", None), Mapping):
+        _fail(stem, "declarations: the implementation must declare ORDER_PROPERTIES, a Mapping")
+    if not isinstance(getattr(reads, "FIELD_PROPERTIES", None), Mapping):
+        _fail(stem, "declarations: the implementation must declare FIELD_PROPERTIES, a Mapping")
+    if f.field_property not in reads.FIELD_PROPERTIES.get(f.label, ()) or (
+            f.undeclared_property in reads.FIELD_PROPERTIES.get(f.label, ())):
+        _fail(op, "fixture: field_property must be declared in FIELD_PROPERTIES for the label, "
+                  "and undeclared_property must not be")
+
+    def read(who: Initiator, start=None, direction="in", label=None, relationship=None, **kw):
+        return reads.neighbours(
+            who, of_identity=f.start if start is None else start,
+            relationship=relationship or f.relationship, direction=direction,
+            label=label or f.label, **kw)
+
+    def audited(call):
+        before = len(read_audit())
+        result = call()
+        return result, list(read_audit())[before:]
+
+    def page(result: MeshResult, offset: int = 0, shape: bool = True) -> CountedPage:
+        """The one CountedPage of an answered read, else a failure."""
+        if result.outcome != "answered":
+            _fail(op, f"answered: a start that passes the gate must answer 'answered' (with a "
+                      f"CountedPage, items possibly empty), got {result.outcome!r}")
+        if len(result.rows) != 1 or not isinstance(result.rows[0], CountedPage):
+            _fail(op, f"caps: an answered read must carry exactly one CountedPage row, got "
+                      f"{result.rows!r}")
+        p = result.rows[0]
+        if p.cap != cap:
+            _fail(op, f"caps: the page says its cap is {p.cap} but the implementation declares "
+                      f"RESULT_CAP={cap}")
+        if p.offset != offset:
+            _fail(op, f"offset: asked for offset {offset}, the page says it starts at {p.offset}")
+        if result.detail is not None:
+            _fail(op, f"C2: an answered neighbours read carries detail {result.detail!r}")
+        want = max(0, min(p.cap, p.total - p.offset))
+        if shape and len(p.items) < want:
+            _fail(op, f"paging: a short page; {len(p.items)} items where cap={p.cap}, "
+                      f"offset={p.offset} and total={p.total} leave {want}. A page is short only "
+                      f"at the end. The gate must run before the offset and the cap")
+        if shape and len(p.items) > want:
+            _fail(op, f"paging: an overfull page; {len(p.items)} items where cap={p.cap}, "
+                      f"offset={p.offset} and total={p.total} leave {want}. The offset was "
+                      f"ignored, or the cap was")
+        return p
+
+    def uris(p: CountedPage) -> list:
+        return [i.uri for i in p.items]
+
+    def must_raise(why: str, call, exc: type = ValueError) -> Exception:
+        raised: Optional[Exception] = None
+        try:
+            call()
+        except Exception as e:  # noqa: BLE001
+            raised = e
+        if not isinstance(raised, exc):
+            _fail(op, f"{why}; got "
+                      f"{'no exception' if raised is None else f'{type(raised).__name__}: {raised}'}")
+        return raised
+
+    def walk(who: Initiator, shape: bool = True, **kw) -> list:
+        """Every page by offset, from 0, until the offset reaches the total."""
+        pages, offset = [], 0
+        for _ in range(_MAX_PAGES):
+            p = page(read(who, offset=offset, **kw), offset, shape)
+            pages.append(p)
+            offset += cap
+            if offset >= p.total:
+                return pages
+        _fail(op, f"paging: the offset passed {_MAX_PAGES * cap} and the total was still not reached")
+
+    def every(who: Initiator, shape: bool = True, **kw) -> list:
+        """The uris of every page by offset, in order."""
+        return [u for p in walk(who, shape, **kw) for u in uris(p)]
+
+    # ── fixture first: full_reader must see what reader may not ────────────────────────────
+    assert_fixture_discriminates("neighbours: direction", sorted(f.in_expected),
+                                 sorted(f.out_expected), describe=lambda x: tuple(x))
+    assert_fixture_discriminates("neighbours: order", list(f.crowd_order_desc),
+                                 list(f.crowd_expected), describe=lambda x: tuple(x))
+    assert_fixture_discriminates("neighbours: order is not a mirror", list(f.crowd_order_desc),
+                                 list(reversed(f.crowd_order_asc)), describe=lambda x: tuple(x))
+    # ── 1. direction ──────────────────────────────────────────────────────────────────────
+    in_r, in_audit = audited(lambda: read(f.reader, direction="in"))
+    in_page = page(in_r, 0, shape=False)
+    out_r, out_audit = audited(lambda: read(f.reader, direction="out"))
+    page(out_r, 0, shape=False)
+    in_uris = every(f.reader, shape=False)
+    out_uris = every(f.reader, shape=False, direction="out")
+    if set(in_uris) & set(f.out_expected):
+        _fail(op, "direction: 'in' returned an entity that start points to. 'in' is the entities "
+                  "pointing INTO the start")
+    if set(out_uris) & set(f.in_expected):
+        _fail(op, "direction: 'out' returned an entity that points to start")
+    if f.hidden_out_uri in out_uris:
+        _fail(op, "C1: reader's 'out' neighbours hold hidden_out_uri, an entity it may not read. "
+                  "The gate applies to a neighbour in either direction")
+
+    # ── 2, 3. only the relationship, only the label ───────────────────────────────────────
+    for direction, got in (("in", in_uris), ("out", out_uris)):
+        if set(got) & set(f.other_relationship_uris):
+            _fail(op, f"relationship: a neighbour by {f.other_relationship!r} was returned for "
+                      f"{f.relationship!r} (direction {direction!r})")
+        if set(got) & set(f.other_label_uris):
+            _fail(op, f"label: an entity of label {f.other_label!r} was returned for label "
+                      f"{f.label!r} (direction {direction!r})")
+
+    # ── 4. a neighbour with two edges appears once ────────────────────────────────────────
+    if any(a == b for a, b in zip(in_uris, in_uris[1:])):
+        _fail(op, f"duplicates: a neighbour with two edges to start appeared twice in a row; "
+                  f"got {in_uris}")
+    if in_page.total != len(f.in_expected):
+        _fail(op, f"C2: total is {in_page.total} but reader may read {len(f.in_expected)} "
+                  f"neighbours. A total counts only entities that passed the gate, and is all "
+                  f"of them, not the page")
+    in_uris = every(f.reader)  # the same read, now with every page checked against its total
+    out_uris = every(f.reader, direction="out")
+    if in_uris.count(f.double_edge_uri) != 1:
+        _fail(op, f"duplicates: double_edge_uri has two edges to start and must appear once; "
+                  f"got {in_uris}")
+    if sorted(set(in_uris)) != sorted(f.in_expected):
+        _fail(op, f"direction: 'in' from start must return the entities pointing to it, "
+                  f"{sorted(f.in_expected)}; got {in_uris}")
+    if out_uris != sorted(f.out_expected):
+        _fail(op, f"direction: 'out' from start must return the entities it points to, "
+                  f"{sorted(f.out_expected)}; got {out_uris}")
+    if in_uris != sorted(f.in_expected):
+        _fail(op, f"order: without order_by the neighbours come by uri ascending, got "
+                  f"{in_uris}")
+
+    # ── the fixture must tell a gate from no gate (full_reader sees what reader may not) ─────
+    in_all = sorted(set(f.in_expected) | {f.hidden_in_uri})
+    full_in = every(f.full_reader)
+    assert_fixture_discriminates("neighbours: gate", sorted(f.in_expected), full_in,
+                                 describe=lambda x: tuple(x))
+    if full_in != in_all:
+        _fail(op, "fixture: full_reader's direction 'in' from start must return in_expected and "
+                  "hidden_in_uri, or the check cannot tell a gate from no gate")
+    out_all = sorted(set(f.out_expected) | {f.hidden_out_uri})
+    full_out = every(f.full_reader, direction="out")
+    if full_out != out_all or f.hidden_out_uri in f.in_expected or f.hidden_out_uri == f.hidden_in_uri:
+        _fail(op, "fixture: full_reader's direction 'out' from start must return out_expected and "
+                  "hidden_out_uri (a different entity from hidden_in_uri), or the check cannot "
+                  "tell a gate from no gate")
+    if set(f.in_expected) & set(f.out_expected) or not f.in_expected or not f.out_expected:
+        _fail(op, "fixture: in_expected and out_expected must be non-empty and disjoint")
+    if f.double_edge_uri not in f.in_expected:
+        _fail(op, "fixture: double_edge_uri must be one of in_expected")
+    seen_rel = set(every(f.full_reader, direction="in", relationship=f.other_relationship)) | set(
+        every(f.full_reader, direction="out", relationship=f.other_relationship))
+    if not set(f.other_relationship_uris) <= seen_rel:
+        _fail(op, "fixture: full_reader's neighbours of start by other_relationship, in one "
+                  "direction or the other, must include other_relationship_uris")
+    seen_label = set(every(f.full_reader, direction="in", label=f.other_label)) | set(
+        every(f.full_reader, direction="out", label=f.other_label))
+    if not set(f.other_label_uris) <= seen_label:
+        _fail(op, "fixture: full_reader's neighbours of start for other_label, in one direction "
+                  "or the other, must include other_label_uris")
+    if not f.other_relationship_uris or not f.other_label_uris:
+        _fail(op, "fixture: other_relationship_uris and other_label_uris must not be empty")
+    only_hidden_full = page(read(f.full_reader, start=f.start_with_only_hidden))
+    if only_hidden_full.total != 1:
+        _fail(op, "fixture: full_reader must see exactly one 'in' neighbour of "
+                  "start_with_only_hidden")
+    hidden_start_full = page(read(f.full_reader, start=f.hidden_start))
+    if hidden_start_full.total < 1:
+        _fail(op, "fixture: full_reader must see at least one 'in' neighbour of hidden_start")
+    crowd_full = page(read(f.full_reader, start=f.crowd_start, offset=0))
+    if len(f.crowd_expected) <= cap:
+        _fail(op, f"fixture: crowd_expected must hold more than RESULT_CAP ({cap}) entities")
+    if list(f.crowd_expected) != sorted(f.crowd_expected):
+        _fail(op, "fixture: crowd_expected must be in uri order")
+    if crowd_full.total != len(f.crowd_expected) + 1 or uris(crowd_full)[:1] != [f.crowd_hidden_uri]:
+        _fail(op, "fixture: full_reader's crowd must hold crowd_expected and crowd_hidden_uri, "
+                  "with crowd_hidden_uri first by uri")
+    if set(f.crowd_order_desc) != set(f.crowd_expected) or set(f.crowd_order_asc) != set(
+            f.crowd_expected) or len(f.crowd_order_desc) != len(f.crowd_expected):
+        _fail(op, "fixture: crowd_order_desc and crowd_order_asc must each list crowd_expected")
+
+    # ── 5. C1 and C2 on a neighbour ───────────────────────────────────────────────────────
+    if f.hidden_in_uri in in_uris:
+        _fail(op, "C1: reader's neighbours hold hidden_in_uri, an entity it may not read")
+    if sum(r.redacted_count for r in in_audit) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op for r in in_audit
+    ):
+        _fail(op, f"C2: one hidden neighbour was gated out, so the audit must hold redaction "
+                  f"records for {op} and reader's subject totalling 1, got {in_audit!r}")
+    if in_r.detail is not None:
+        _fail(op, f"C2: an answered read carries detail {in_r.detail!r}")
+    if sum(r.redacted_count for r in out_audit) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op for r in out_audit
+    ):
+        _fail(op, f"C2: one hidden 'out' neighbour was gated out, so the audit must hold "
+                  f"redaction records for {op} and reader's subject totalling 1, got {out_audit!r}")
+
+    # ── 6. a gated-out start is an absent one ─────────────────────────────────────────────
+    hidden_r, hidden_audit = audited(lambda: read(f.reader, start=f.hidden_start))
+    absent_r = read(f.reader, start=f.absent_uri)
+    if hidden_r.outcome != "empty" or hidden_r.model_dump() != absent_r.model_dump():
+        _fail(op, f"C1: a gated-out start answered {hidden_r!r} and an absent one {absent_r!r}. "
+                  f"They must be the same 'empty', or the answer tells the reader that a hidden "
+                  f"entity exists")
+    if sum(r.redacted_count for r in hidden_audit) != 1 or any(
+        r.subject != f.reader.subject or r.operation != op for r in hidden_audit
+    ):
+        _fail(op, f"C2: a gated-out start must be one redaction record for {op} and reader's "
+                  f"subject, got {hidden_audit!r}")
+
+    # ── 7. a readable start with no readable neighbours: answered, empty page ─────────────
+    bare = read(f.reader, start=f.start_with_only_hidden)
+    if bare.outcome == "empty":
+        _fail(op, "answered: a start that passes the gate with no readable neighbour must answer "
+                  "'answered' with an empty CountedPage, not 'empty'")
+    bare_page = page(bare)
+    if bare_page.items or bare_page.total != 0:
+        _fail(op, f"C2: the only neighbour of start_with_only_hidden is hidden, so the page must "
+                  f"be empty with total 0, got {uris(bare_page)} total {bare_page.total}")
+
+    # ── 8. paging by offset with a total ──────────────────────────────────────────────────
+    want = list(f.crowd_expected)
+    pages = walk(f.reader, start=f.crowd_start)
+    first = pages[0]
+    if first.total != len(want):
+        _fail(op, f"total: the crowd holds {len(want)} readable neighbours, the first page says "
+                  f"total {first.total}" + (". It counts a gated-out entity" if first.total > len(
+                      want) else ". The total is all of them, not the page"))
+    if uris(first) != want[:cap]:
+        _fail(op, f"paging: offset 0 must give the first {cap} readable neighbours "
+                  f"{want[:cap]}, got {uris(first)}. The gate must run before the offset and "
+                  f"the cap")
+    if any(p.total != len(want) for p in pages):
+        _fail(op, "total: the total changed from page to page")
+    flat = [u for p in pages for u in uris(p)]
+    if len(set(flat)) != len(flat):
+        _fail(op, f"paging: pages overlap; offsets walked gave {flat}")
+    if flat != want:
+        _fail(op, f"paging: the pages' union must be all {len(want)} readable neighbours in "
+                  f"order {want}; got {flat}")
+    if len(pages) > 1 and uris(pages[1]) != want[cap:2 * cap]:
+        _fail(op, f"paging: the next offset ({cap}) must give {want[cap:2 * cap]}, got "
+                  f"{uris(pages[1])}")
+    for past in (len(want), len(want) + cap):
+        beyond = page(read(f.reader, start=f.crowd_start, offset=past), past)
+        if beyond.items or beyond.total != len(want):
+            _fail(op, f"paging: offset {past} is at or past the end, so the page must be empty "
+                      f"with total {len(want)}, got {uris(beyond)} total {beyond.total}")
+
+    # ── 9. order ──────────────────────────────────────────────────────────────────────────
+    for descending, expected in ((True, list(f.crowd_order_desc)), (False, list(f.crowd_order_asc))):
+        got = [u for p in walk(f.reader, start=f.crowd_start, order_by=f.order_property,
+                               descending=descending) for u in uris(p)]
+        if got != expected:
+            _fail(op, f"order: by {f.order_property!r} {'descending' if descending else 'ascending'} "
+                      f"(ties by uri ascending, missing property last in either direction) must "
+                      f"give {expected}; got {got}")
+
+    # ── 10. validation, after the identity check and before any read ──────────────────────
+    for name, kw in (("a blank of_identity", dict(start=" ")),
+                     ("an empty of_identity", dict(start="")),
+                     ("a blank relationship", dict(relationship=" ")),
+                     ("a blank label", dict(label=" ")),
+                     ("an unknown direction", dict(direction="sideways")),
+                     ("a direction in capitals", dict(direction="IN")),
+                     ("a negative offset", dict(offset=-1)),
+                     ("a bool offset", dict(offset=True)),
+                     ("a float offset", dict(offset=1.0)),
+                     ("a string offset", dict(offset="0"))):
+        must_raise(f"validation: {name} was accepted; neighbours must raise ValueError",
+                   lambda kw=kw: read(f.reader, **kw))
+    bad = must_raise("validation: an order_by that is not declared for the label was accepted; "
+                     "neighbours must raise ValueError",
+                     lambda: read(f.reader, order_by=f.undeclared_property))
+    if f.undeclared_property not in str(bad) or f.label not in str(bad):
+        _fail(op, f"validation: the message must name the property {f.undeclared_property!r} and "
+                  f"the label {f.label!r}, got {str(bad)!r}")
+
+    # ── 12. fields: the values come back with the page and the total ─────────────────────
+    fp = f.field_property
+    assert_fixture_discriminates("neighbours: field value", f.field_value, None)
+    if not {f.with_field_uri, f.without_field_uri} <= set(f.in_expected):
+        _fail(op, "fixture: with_field_uri and without_field_uri must be two of in_expected")
+    plain = walk(f.reader)
+    if any(type(i) is not EntityIdentity for p in plain for i in p.items):
+        _fail(op, "F1: without fields every item must be an EntityIdentity")
+    with_fields = walk(f.reader, fields=(fp,))
+    if any(type(i) is not EntityFields for p in with_fields for i in p.items):
+        _fail(op, "F2: with fields every item must be an EntityFields, not an identity")
+    if f.hidden_in_uri in [i.uri for p in with_fields for i in p.items]:
+        _fail(op, "F5: a gated-out neighbour's row came back with fields")
+    if [i.uri for p in with_fields for i in p.items] != [u for q in plain for u in uris(q)] or [
+            p.total for p in with_fields] != [p.total for p in plain]:
+        _fail(op, "F2: with fields the pages, their order and total must be the same as without")
+    got_fields = {i.uri: i for p in with_fields for i in p.items}
+    for uri, want in ((f.with_field_uri, {fp: f.field_value}), (f.without_field_uri, {fp: None})):
+        item = got_fields.get(uri)
+        if item is None or dict(item.fields) != want or list(item.fields) != [fp]:
+            _fail(op, f"F3: the fields of {uri} must be exactly {want!r} (a property the entity "
+                      f"lacks is None, and no undeclared property comes back), got "
+                      f"{None if item is None else dict(item.fields)!r}")
+    if any(list(i.fields) != [fp] for i in got_fields.values()):
+        _fail(op, f"F3: every item's fields must have exactly the key {fp!r}")
+    for name, bad in (("a str", "mpn"), ("a blank field", (" ",)), ("a field named twice", (fp, fp)),
+                      ("an undeclared field", (f.undeclared_property,))):
+        must_raise(f"F4: {name} was accepted as fields; neighbours must raise ValueError",
+                   lambda bad=bad: read(f.reader, fields=bad))
+    bad_field = must_raise("F4: an undeclared field was accepted; neighbours must raise ValueError",
+                           lambda: read(f.reader, fields=(f.undeclared_property,)))
+    if f.undeclared_property not in str(bad_field) or f.label not in str(bad_field):
+        _fail(op, f"F4: the message must name the field {f.undeclared_property!r} and the label "
+                  f"{f.label!r}, got {str(bad_field)!r}")
+
+    # ── 11. C3: a service or a delegate is refused by raising ─────────────────────────────
+    service = Initiator(subject=f"{f.full_reader.subject}-service", kind="service")
+    delegate = Initiator(subject=f"{f.full_reader.subject}-delegate", kind="delegate",
+                         on_behalf_of=f.full_reader.subject)
+    for who, refusal in ((service, ServiceIdentityRefused), (delegate, DelegateIdentityRefused)):
+        try:
+            got = read(who)
+        except refusal as e:
+            if op not in str(e):
+                _fail(op, f"C3: the refusal of a {who.kind} must name the operation, got "
+                          f"{str(e)!r}")
+        except Exception as e:  # noqa: BLE001
+            _fail(op, f"C3: a {who.kind} identity must be refused with {refusal.__name__}, got "
+                      f"{type(e).__name__}: {e}")
+        else:
+            _fail(op, f"C3: a {who.kind} identity was served ({got.outcome!r}) instead of refused "
+                      f"with {refusal.__name__}. Reads are person-only, and the gate input must be "
+                      f"a person")
+        # the identity check comes before the arguments are validated
+        try:
+            got = read(who, start=" ")
+        except refusal:
+            pass
+        except Exception as e:  # noqa: BLE001
+            _fail(op, f"C3: a {who.kind} with a blank of_identity must be refused with "
+                      f"{refusal.__name__} before the arguments are validated, got "
+                      f"{type(e).__name__}: {e}")
+        else:
+            _fail(op, f"C3: a {who.kind} with a blank of_identity was served ({got.outcome!r}) "
+                      f"instead of refused with {refusal.__name__}")

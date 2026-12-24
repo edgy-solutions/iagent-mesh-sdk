@@ -107,6 +107,8 @@ def test_the_read_interfaces_gained_NO_new_method():
         "ancestors_batch", "not_offered", "labels_for",
         # ADDED with lane/ca-class-edges: a person-only read of the class map.
         "class_edges",
+        # ORDERED 2026-12-22 by the architect: a schema read, admitted for a service.
+        "classes_named",
     }
     assert {n for n in dir(MeshOntology) if not n.startswith("_") and n != "MODES"} == {"ask", "construct"}
     assert {n for n in dir(MeshVectors) if not n.startswith("_") and n != "MODES"} == {

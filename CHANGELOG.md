@@ -8,6 +8,16 @@ version field — it stays at the value it forked from until a release ceremony 
 
 ## Unreleased
 
+### Added
+- `MeshGraphRouteReads.neighbours` reads one hop in either direction (`direction="out"` or `"in"`, no default), paged by offset, with a total, and the page model `CountedPage(items, cap, offset, total)`. A start that passes the gate always answers `answered` with one `CountedPage`, even an empty one, so "none for you" is told apart from "absent or gated out" (`empty`) in one call. Both ends are gated, a gated-out neighbour is audited and never counted, and `MeshGraphExplore.traverse` is unchanged. `graph.route.neighbours` joins `ROUTE_READ_OPERATIONS`, which is exported and now has a fourth entry, so code that unpacks it into three names breaks.
+- `check_graph_route_reads_neighbours_contract` and `NeighboursFixture` test it, apart from `RouteReadsFixture`, so existing fixtures keep passing.
+- `MeshGraphRouteReads` is a draft that no engine builds, and it now has a fourth method: an implementation without `neighbours`, or without the new `FIELD_PROPERTIES` declaration, no longer passes `isinstance(x, MeshGraphRouteReads)`.
+- `neighbours` takes `fields`, naming declared properties (`FIELD_PROPERTIES`, per label) to return with each neighbour as `EntityFields(uri, label, fields)`, in the same read as the page and its total. `CountedPage` items are all identities or all `EntityFields`.
+- `MeshGraph.classes_named(initiator, names)`: does a class exist by this exact URI or this anchored CURIE suffix. A name with `://` matches by equality only; `prefix:Local` matches a class whose uri equals it or ends with `/prefix#Local`; only class nodes are candidates, so an instance with the same suffix is never returned; an unlabelled class matches. Rows are `{"name", "uris"}`, one per distinct name, `uris` sorted and possibly empty; it never cuts. Empty `names`, a bare `str` or `bytes`, a non-`str` entry or a blank entry is a `ValueError`. The deprecated `MeshGraphRemoteClient` passes it through. Asked for by the mesh registrar.
+- `classes_named` is admitted for a service, on the architect's order of 2026-12-22, as a schema read: class nodes only, never instance data. `MESH_GRAPH_SERVICE_READS` now names eight reads. `check_mesh_graph_service_read_reveals_no_instance` requires all eight, and scans a `classes_named` row's `uris` but not its `name`, which echoes the caller's own input.
+- `check_mesh_graph_classes_named_contract` and `ClassesNamedFixture`, the conformance arm and its frozen fixture, exported from the package root. The fixture holds an instance whose uri ends like a class's, so an implementation that does not restrict to classes fails.
+- `MeshGraph` is `runtime_checkable`, so an implementation that lacks `classes_named` stops passing `isinstance(x, MeshGraph)`. A consumer that moves its pin to a release with this change must add the method in that same change.
+
 ### Changed
 
 - `check_graph_explore_contract` and `check_graph_route_reads_contract` now take a required `read_only_transactions` hook, so the spec's rule that every method runs in the driver's read-only transaction mode is tested: an implementation that opens any transaction outside that mode, or answers without opening one the hook records, fails, and every caller of either check must now pass the hook.
