@@ -447,6 +447,93 @@ def test_absent_caller_records_whether_a_mint_was_attempted(caplog):
     assert "claimed:mint-failed:ServiceTokenError" in caplog.text
 
 
+# --- the caller line names no person's account in clear -----------------------
+_PERSON = "a.person@example.test"
+
+
+def _sha8(text: str) -> str:
+    """Written out here, not imported: the test pins the value invincible-agent's `sha8` gives."""
+    return hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()[:8]
+
+
+def _caller_line(caplog, client, headers=None) -> str:
+    import logging
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="iagent_mesh.transport_auth"):
+        client.get("/ping", headers=headers or {})
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("caller: ")]
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def _verifying(monkeypatch):
+    monkeypatch.setenv("MESH_JWT_PUBLIC_KEY", _PUBLIC_PEM)
+    monkeypatch.setenv("MESH_JWT_ACCEPTED_ISSUERS", ISSUER)
+    monkeypatch.setenv("MESH_JWT_ACCEPTED_AUDIENCES", AUDIENCE)
+
+
+def test_a_verified_persons_account_is_logged_as_its_sha8(monkeypatch, caplog):
+    """saf, 2026-12-24: the log-line rule covers every line a process writes, the SDK's caller
+    line included. A person's account is its sha8; the line still says it was verified."""
+    _verifying(monkeypatch)
+    jwt = pytest.importorskip("jwt")
+    good = jwt.encode(_claims(email=_PERSON), _PRIVATE_PEM, algorithm="RS256")
+    line = _caller_line(caplog, _client_with_dependency(), {"Authorization": f"Bearer {good}"})
+    assert line.startswith(f"caller: sha8={_sha8(_PERSON)} (verified) "), line
+    assert _PERSON not in caplog.text
+    assert "a.person" not in caplog.text
+
+
+def test_a_verified_service_stays_in_clear(monkeypatch, caplog):
+    """An operator needs the service's name, and it is not a person's data."""
+    _verifying(monkeypatch)
+    jwt = pytest.importorskip("jwt")
+    good = jwt.encode(_claims(email="svc:supervisor"), _PRIVATE_PEM, algorithm="RS256")
+    line = _caller_line(caplog, _client_with_dependency(), {"Authorization": f"Bearer {good}"})
+    assert line.startswith("caller: svc:supervisor (verified) "), line
+
+
+def test_an_absent_caller_is_still_none(caplog):
+    """The migration gauge counts `caller: none`; hashing must not touch it."""
+    line = _caller_line(caplog, _client_with_dependency())
+    assert line.startswith("caller: none (absent, no mint attempted) "), line
+
+
+@pytest.mark.parametrize("claimed", [_PERSON, "svc:supervisor"])
+def test_an_unverified_claim_is_hashed_even_with_a_service_prefix(caplog, claimed):
+    """With no verification key the name is what the caller typed. A `svc:` prefix proves
+    nothing, so only a VERIFIED service is in clear: else `svc:<anyone's account>` would print it."""
+    jwt = pytest.importorskip("jwt")
+    tok = jwt.encode({"email": claimed}, "any-secret-long-enough-for-hs256-0123456789", algorithm="HS256")
+    line = _caller_line(caplog, _client_with_dependency(), {"Authorization": f"Bearer {tok}"})
+    assert line.startswith(f"caller: sha8={_sha8(claimed)} (no-verification-key) "), line
+    assert claimed not in caplog.text
+
+
+def test_an_unverified_claim_that_is_not_a_string_is_hashed_and_still_answers(caplog):
+    """An unverified claim need not be a string. The line hashes its text and the request is
+    answered as before (OBSERVE), rather than the log call raising."""
+    jwt = pytest.importorskip("jwt")
+    tok = jwt.encode({"email": ["x", 7]}, "any-secret-long-enough-for-hs256-0123456789", algorithm="HS256")
+    client = _client_with_dependency()
+    line = _caller_line(caplog, client, {"Authorization": f"Bearer {tok}"})
+    assert line.startswith(f"caller: sha8={_sha8(str(['x', 7]))} (no-verification-key) "), line
+    assert client.get("/ping", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
+
+
+def test_caller_for_log_directly():
+    C = ta.CallerIdentity
+    assert ta.caller_for_log(C(None, False, "absent")) == "none"
+    assert ta.caller_for_log(C("svc:engine-o", True, "verified")) == "svc:engine-o"
+    assert ta.caller_for_log(C("svc:engine-o", False, "no-verification-key")) == "sha8=" + _sha8("svc:engine-o")
+    assert ta.caller_for_log(C(_PERSON, True, "verified")) == "sha8=" + _sha8(_PERSON)
+    # the repr is a logging aid too, so it names the caller the same way
+    assert repr(C(_PERSON, True, "verified")) == f"<caller sha8={_sha8(_PERSON)} verified=True (verified)>"
+    assert repr(C("svc:engine-o", True, "verified")) == "<caller svc:engine-o verified=True (verified)>"
+    # a lone surrogate must not raise inside the log call
+    assert ta.caller_for_log(C("\ud800", True, "verified")) == "sha8=" + _sha8("\ud800")
+
+
 def test_the_diagnostic_header_can_never_authorize(monkeypatch):
     """X-Auth-Status is CALLER-ASSERTED and therefore unverifiable — the exact property that
     made the payload-written subject a spoofing surface. Legal to log, illegal to trust: a

@@ -57,6 +57,7 @@ system must never emit.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import sys
@@ -255,6 +256,29 @@ def announce(component: str = "mesh-tool") -> str:
     return line
 
 
+def caller_for_log(caller: "CallerIdentity") -> str:
+    """How the caller line names a caller: never a person's account in clear.
+
+    * no ``authz_id``: ``none``, the migration gauge's value, unchanged;
+    * a VERIFIED service (``svc:<name>``): the name in clear. An operator needs it, and it is not
+      a person's data;
+    * anything else, a person's account or an unverified claim (which the caller typed and which
+      may be a person's account under a ``svc:`` prefix): ``sha8=`` and the first 8 hex of the
+      sha256 of its text. That is enough to match two lines, never the account (saf, 2026-12-24:
+      the log-line rule covers every line a process writes, the SDK's included).
+
+    The hash is the one invincible-agent's ``sha8`` computes, so an SDK line and an engine line
+    for one caller carry the same value. ``str()`` because an unverified claim need not be a string.
+    """
+    who = caller.authz_id
+    if who is None:
+        return "none"
+    if caller.verified and isinstance(who, str) and who.startswith("svc:"):
+        return who
+    text = who if isinstance(who, str) else str(who)
+    return "sha8=" + hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()[:8]
+
+
 class CallerIdentity:
     """The verified (or unverified) caller of a mesh request.
 
@@ -281,8 +305,9 @@ class CallerIdentity:
         # `require_bearer_for_relay()`, never directly — see that method's docstring for why.
         self._relay_bearer = _relay_bearer
 
-    def __repr__(self) -> str:  # pragma: no cover — logging aid
-        who = self.authz_id or "none"
+    def __repr__(self) -> str:
+        # A logging aid, so it names the caller the way the caller line does.
+        who = caller_for_log(self)
         return f"<caller {who} verified={self.verified} ({self.reason})>"
 
     def require_bearer_for_relay(self) -> str:
@@ -495,8 +520,10 @@ def verify_bearer(token: Optional[str]) -> CallerIdentity:
 
     if not jwks_url and not key:
         # Honest-unverified: we can read who it CLAIMS to be, and we say so. This value is
-        # legal to LOG and illegal to authorize on — REQUIRE mode refuses it below, and
-        # admitting it meanwhile is the OBSERVE posture tracked as [[transport-flip]].
+        # illegal to authorize on, and the caller line logs it only as `sha8=` (see
+        # `caller_for_log`): it is caller-typed and may be a person's account. REQUIRE mode
+        # refuses it below, and admitting it meanwhile is the OBSERVE posture tracked as
+        # [[transport-flip]].
         try:
             claims = jwt.decode(token, options={"verify_signature": False})
         except Exception as exc:  # noqa: BLE001
@@ -680,7 +707,7 @@ def make_transport_auth_dependency(component: str = "mesh-tool", exempt_paths=No
             detail = f"absent, claimed:{claimed}" if claimed else "absent, no mint attempted"
 
         logger.info("caller: %s (%s) posture=%s path=%s",
-                    caller.authz_id or "none", detail, posture, request.url.path)
+                    caller_for_log(caller), detail, posture, request.url.path)
 
         if posture == POSTURE_REQUIRE:
             if caller.reason == "absent":

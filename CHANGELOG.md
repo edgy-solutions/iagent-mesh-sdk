@@ -6,6 +6,12 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Changed
+
+- The transport check's `caller:` line names a person by `sha8=` and the first 8 hex of the sha256 of their account, the same value invincible-agent's `sha8` gives. A verified `svc:` caller stays in clear, and `none`, the reason, the posture and the path are unchanged, so the migration gauge still counts. An unverified claim is hashed even with a `svc:` prefix, since the caller typed it. New `transport_auth.caller_for_log` holds the rule, and `CallerIdentity`'s repr uses it too.
+
 ## 0.9.36 — released 2026-12-24
 
 ### Added
