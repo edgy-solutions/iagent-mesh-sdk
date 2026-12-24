@@ -241,6 +241,12 @@ class MeshGraphRemoteClient:
             },
         )
 
+    def classes_named(self, initiator: Initiator, names: Sequence[str]) -> MeshResult:
+        return self._call(
+            "classes_named",
+            {"initiator": initiator.model_dump(mode="json"), "names": list(names)},
+        )
+
     def is_safety_critical(self, initiator: Initiator, *, mpn: str, domain: str) -> MeshResult:
         """Implemented here as an ordinary route, same mapping as every other method.
 

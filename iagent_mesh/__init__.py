@@ -75,6 +75,7 @@ from .catalogue import (
 )
 from .conformance import (
     ClassEdgesFixture,
+    ClassesNamedFixture,
     ConformanceFailure,
     ExploreFixture,
     NeighboursFixture,
@@ -83,6 +84,7 @@ from .conformance import (
     check_artifact_revision_chain_contract,
     check_embedding_contract,
     check_graph_explore_contract,
+    check_mesh_graph_classes_named_contract,
     check_graph_route_reads_contract,
     check_mesh_graph_class_edges_contract,
     check_graph_route_reads_neighbours_contract,
@@ -551,6 +553,7 @@ __all__ = [
     "unhonoured_scoping",
     # the interface surface (interfaces / results / conformance)
     "ClassEdgesFixture",
+    "ClassesNamedFixture",
     "ConformanceFailure",
     "ExploreFixture",
     "NeighboursFixture",
@@ -559,6 +562,7 @@ __all__ = [
     "check_artifact_revision_chain_contract",
     "check_embedding_contract",
     "check_graph_explore_contract",
+    "check_mesh_graph_classes_named_contract",
     "check_graph_route_reads_contract",
     "check_mesh_graph_class_edges_contract",
     "check_graph_route_reads_neighbours_contract",
