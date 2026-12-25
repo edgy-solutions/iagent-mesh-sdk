@@ -356,7 +356,8 @@ then edge rows, sorted by (source, target, relationship), with no duplicates. A 
 echoed, and an edge to a non-class neighbour is not returned. The read applies no per-class view gate; a
 caller that shows the rows to a person applies its own. It never cuts: there is no row limit. Empty `uris`,
 a bare `str`, a blank entry, a blank `ancestors_of` or a bad `max_hops` is a `ValueError` before any read.
-Conformance: `check_mesh_graph_class_edges_contract` with a `ClassEdgesFixture`.
+Conformance: `check_mesh_graph_class_edges_contract` with a `ClassEdgesFixture`. It refuses a node row for the
+far end of an outgoing one-hop edge as well as an incoming one's.
 
 It refuses rather than degrading, as `ancestors` does:
 
@@ -2098,8 +2099,9 @@ tagged `declarations`, `fixture`, `C1`, `C2`, `C3`, `G1` to `G6` or `caps`.
 
 `neighbours` has its own arm, so existing fixtures keep passing:
 `check_graph_route_reads_neighbours_contract(reads=..., fixture=NeighboursFixture(...),
-read_audit=...)`. It takes no `read_only_transactions` hook yet, so it does not test that
-`neighbours` runs read-only. It proves direction (both kinds of neighbour on one start and relationship),
+read_audit=..., read_only_transactions=...)`. As in the route check, every call that adds an entry
+that is not exactly `True`, answers with no entry, or shrinks the list fails. It proves
+direction (both kinds of neighbour on one start and relationship),
 that only the relationship and only the label count, that a two-edge neighbour appears once, that
 a gated-out neighbour, inward or outward, is absent, uncounted and audited, that a gated-out start reads as an absent
 one, that a readable start with no readable neighbour answers an empty page, paging by offset with
