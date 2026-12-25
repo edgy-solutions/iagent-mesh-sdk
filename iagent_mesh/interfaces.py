@@ -2761,11 +2761,11 @@ class MeshGraphRouteReads(Protocol):
     ``iagent_mesh.conformance.check_graph_route_reads_contract`` tests an implementation, from a
     fixture the implementer builds.
 
-    Also from the spec: every method runs in the driver's read-only transaction mode. That
-    check tests it through its ``read_only_transactions`` hook for ``find``, ``closure`` and
-    ``has_neighbours``; for ``neighbours``, whose own check takes no such hook, it is not yet
-    tested. Not tested by any check: the ``fields`` of ``neighbours`` come from the same read
-    as the page and its total.
+    Also from the spec: every method runs in the driver's read-only transaction mode. The
+    ``read_only_transactions`` hook tests it and covers all four operations: ``find``,
+    ``closure`` and ``has_neighbours`` in the route check, and ``neighbours`` in its own. Not
+    tested by any check: the ``fields`` of ``neighbours`` come from the same read as the page
+    and its total.
     """
 
     #: This interface answers one way, so its results carry no mode.
