@@ -279,6 +279,34 @@ def caller_for_log(caller: "CallerIdentity") -> str:
     return "sha8=" + hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()[:8]
 
 
+#: The ``X-Auth-Status`` values the caller line prints as they are. The header is caller-asserted
+#: free text, so anything else is printed as ``mint-failed:other`` (a mint failure of a type not
+#: listed) or ``other``. These are the types a mint in this SDK or invincible-agent can raise:
+#: ``ServiceTokenError`` (the token endpoint unreachable or refusing), ``KeyError`` (a setting
+#: missing), ``JSONDecodeError`` (a reply that is not JSON) and ``ModuleNotFoundError`` (no httpx).
+CLAIMED_STATUSES = frozenset({
+    "mint-failed:ServiceTokenError",
+    "mint-failed:KeyError",
+    "mint-failed:JSONDecodeError",
+    "mint-failed:ModuleNotFoundError",
+})
+
+
+def claimed_for_log(value: str) -> str:
+    """How the caller line prints a claimed ``X-Auth-Status``: a listed value, or a closed fallback."""
+    if value in CLAIMED_STATUSES:
+        return value
+    return "mint-failed:other" if value.startswith("mint-failed:") else "other"
+
+
+def route_for_log(request: Any) -> str:
+    """How the caller line names the request's path: the matched route's TEMPLATE
+    (``/items/{item_id}``), never the path as sent, which can carry an identifier. ``unmatched``
+    when no route is in scope."""
+    path = getattr(request.scope.get("route"), "path", None)
+    return path if isinstance(path, str) and path else "unmatched"
+
+
 class CallerIdentity:
     """The verified (or unverified) caller of a mesh request.
 
@@ -704,10 +732,11 @@ def make_transport_auth_dependency(component: str = "mesh-tool", exempt_paths=No
         detail = caller.reason
         if caller.reason == "absent":
             claimed = request.headers.get("X-Auth-Status")
-            detail = f"absent, claimed:{claimed}" if claimed else "absent, no mint attempted"
+            detail = (f"absent, claimed:{claimed_for_log(claimed)}" if claimed
+                      else "absent, no mint attempted")
 
         logger.info("caller: %s (%s) posture=%s path=%s",
-                    caller_for_log(caller), detail, posture, request.url.path)
+                    caller_for_log(caller), detail, posture, route_for_log(request))
 
         if posture == POSTURE_REQUIRE:
             if caller.reason == "absent":

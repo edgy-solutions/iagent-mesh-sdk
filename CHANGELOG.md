@@ -13,6 +13,7 @@ version field — it stays at the value it forked from until a release ceremony 
 - `check_graph_route_reads_neighbours_contract` now takes the same required `read_only_transactions` hook, so `neighbours` is tested to run read-only too; a caller without it breaks with TypeError.
 - `check_mesh_graph_class_edges_contract` now also calls `class_edges` with `uris=[leaving_edge's source]`, and fails if `leaving_edge` is not returned with its direction or if its target gets a node row. Before, only an incoming edge's far end was tested (found by saf-linux on invincible-agent #957).
 - The transport check's `caller:` line names a person by `sha8=` and the first 8 hex of the sha256 of their account, the same value invincible-agent's `sha8` gives. A verified `svc:` caller stays in clear, and `none`, the reason, the posture and the path are unchanged, so the migration gauge still counts. An unverified claim is hashed even with a `svc:` prefix, since the caller typed it. New `transport_auth.caller_for_log` holds the rule, and `CallerIdentity`'s repr uses it too.
+- The same line's `path=` is the matched route's template (`/items/{item_id}`), or `unmatched`, never the path as sent. Its `claimed:` value is one of `transport_auth.CLAIMED_STATUSES` as sent, else `mint-failed:other` or `other`.
 
 ## 0.9.36 — released 2026-12-24
 
