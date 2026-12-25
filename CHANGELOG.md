@@ -11,6 +11,7 @@ version field — it stays at the value it forked from until a release ceremony 
 ### Changed
 
 - `check_graph_route_reads_neighbours_contract` now takes the same required `read_only_transactions` hook, so `neighbours` is tested to run read-only too; a caller without it breaks with TypeError.
+- `check_mesh_graph_class_edges_contract` now also calls `class_edges` with `uris=[leaving_edge's source]`, and fails if `leaving_edge` is not returned with its direction or if its target gets a node row. Before, only an incoming edge's far end was tested (found by saf-linux on invincible-agent #957).
 
 ## 0.9.36 — released 2026-12-24
 

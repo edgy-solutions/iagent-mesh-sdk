@@ -4052,7 +4052,9 @@ class ClassEdgesFixture:
       ``chain_max_hops`` is from 1 to 8. The chain must not meet ``walk_nodes``.
     - ``leaving_edge``: an edge that is NOT ``subclass_relationship``, from a class in
       ``walk_nodes`` to a class on no walk and not among the classes the check passes in
-      ``uris``. A walk that follows every relationship returns it; a correct one does not.
+      ``uris``. A walk that follows every relationship returns it; a correct one does not. The
+      check also calls with ``uris=[source]``, and requires the edge back with its direction and
+      no node row for its target.
 
     ``subject`` must be in ``walk_nodes``. "Never cuts" cannot be shown by one fixture; the check
     shows it only for the hop limit and the walk's edges, not for a store of any size.
@@ -4086,8 +4088,9 @@ def check_mesh_graph_class_edges_contract(
 ) -> None:
     """Proves ``graph.class_edges`` keeps its contract, over the store ``fixture`` describes.
 
-    Person only, never echoes a non-class, keeps every parent edge, honours ``max_hops``, sorts
-    and de-duplicates its rows, and raises ``ValueError`` on a bad argument.
+    Person only, never echoes a non-class, keeps every parent edge, returns a one-hop edge with
+    its direction and no node row for its far end, incoming or outgoing, honours ``max_hops``,
+    sorts and de-duplicates its rows, and raises ``ValueError`` on a bad argument.
     """
     f = fixture
     op = "graph.class_edges"
@@ -4205,6 +4208,15 @@ def check_mesh_graph_class_edges_contract(
     if f.incoming_neighbour in {n["uri"] for n in nodes}:
         _fail(op, f"a node row for {f.incoming_neighbour!r}, a neighbour outside uris; it "
                   "appears only by uri in an edge row")
+
+    # ── 3b. an outgoing edge, in the right direction, and no node row for its far end ────
+    nodes, edges = rows_of(call(f.person, [le_src]), "an outgoing edge")
+    if tuple(f.leaving_edge) not in set(triples(edges)):
+        _fail(op, f"the outgoing edge {f.leaving_edge!r} was not returned with its direction; "
+                  f"got {triples(edges)!r}")
+    if le_dst in {n["uri"] for n in nodes}:
+        _fail(op, f"a node row for {le_dst!r}, the far end of an outgoing edge outside uris; "
+                  "it appears only by uri in an edge row")
 
     # ── 4. an instance, in uris and as ancestors_of, appears nowhere ─────────────────────
     for why, out in (

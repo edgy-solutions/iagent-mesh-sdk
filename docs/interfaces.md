@@ -356,7 +356,8 @@ then edge rows, sorted by (source, target, relationship), with no duplicates. A 
 echoed, and an edge to a non-class neighbour is not returned. The read applies no per-class view gate; a
 caller that shows the rows to a person applies its own. It never cuts: there is no row limit. Empty `uris`,
 a bare `str`, a blank entry, a blank `ancestors_of` or a bad `max_hops` is a `ValueError` before any read.
-Conformance: `check_mesh_graph_class_edges_contract` with a `ClassEdgesFixture`.
+Conformance: `check_mesh_graph_class_edges_contract` with a `ClassEdgesFixture`. It refuses a node row for the
+far end of an outgoing one-hop edge as well as an incoming one's.
 
 It refuses rather than degrading, as `ancestors` does:
 
