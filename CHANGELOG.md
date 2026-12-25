@@ -6,6 +6,12 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Changed
+
+- `check_graph_route_reads_neighbours_contract` now takes the same required `read_only_transactions` hook, so `neighbours` is tested to run read-only too; a caller without it breaks with TypeError.
+
 ## 0.9.36 — released 2026-12-24
 
 ### Added
