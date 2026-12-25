@@ -6,6 +6,12 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Changed
+
+- `JenaOntologyWriter` counts any 2xx answer to an update as written, as the SPARQL 1.1 Protocol defines success. Before, only 200 did, so a store or proxy that answered 204 had made the write while the caller was told it failed and retried. A 3xx, and every other status outside 2xx, is still failed; 502, 503 and 504 are still unreachable.
+
 ## 0.9.36 — released 2026-12-24
 
 ### Added
