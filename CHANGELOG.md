@@ -6,6 +6,12 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Changed
+
+- `check_triple_shape`, and so `JenaOntologyWriter.append` and `replace_properties`, now uses SPARQL's IRIREF character rule for an address in a triple. It refuses U+0000 to U+0020, DEL and `` <>"{}|^`\ ``, in place of Unicode `\s`. Before, a no-break space, U+3000 or U+2028 in an address was refused although the grammar allows them, and NUL and U+0001 were let through although it forbids them. DEL is refused by choice.
+
 ## 0.9.36 — released 2026-12-24
 
 ### Added

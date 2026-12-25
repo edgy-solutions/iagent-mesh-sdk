@@ -77,7 +77,11 @@ def _reject_unsafe_iri_ref(label: str, value: str) -> str | None:
     return None
 
 
-_IRI = r'<[^<>"{}|^`\\\s]*>'
+# SPARQL's IRIREF forbids <>"{}|^`\ and U+0000-U+0020, spelled out here, not as `\s`: in a str pattern
+# `\s` is Unicode, so it refused U+00A0, U+3000 and U+2028, which the grammar allows, and it let
+# NUL and U+0001 through, which it forbids. DEL is refused too: the grammar allows it, but no
+# address a writer is given needs a control character.
+_IRI = r'<[^<>"{}|^`\\\x00-\x20\x7f]*>'
 # A backslash escape is legitimate (`\"` among them) EXCEPT a quote spelled as a unicode escape.
 _LIT = r'"(?:[^"\\\r\n]|\\(?!u0022|U00000022).)*"'
 _LANG = r'@[A-Za-z]+(?:-[A-Za-z0-9]+)*'

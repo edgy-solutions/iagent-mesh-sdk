@@ -681,6 +681,20 @@ def test_good_triple_shapes_pass(t):
     assert check_triple_shape(I, [t]) is None
 
 
+@pytest.mark.parametrize("ch", ["\u00a0", "\u3000", "\u2028"])
+def test_an_iri_may_carry_what_the_grammar_allows_though_unicode_calls_it_space(ch):
+    """SPARQL's IRIREF forbids only U+0000-U+0020 and <>"{}|^`\\. A part address minted with a
+    no-break space is a legal IRI, so the writer takes it (it used `\\s`, which refused it)."""
+    assert check_triple_shape(I, [f"<{I}> <http://x/p> <http://x/a{ch}b> ."]) is None
+
+
+@pytest.mark.parametrize("ch", ["\x00", "\x01", "\x1f", "\x7f", " ", "\t"])
+def test_an_iri_carrying_a_control_character_or_space_is_refused(ch):
+    """NUL and U+0001 are outside IRIREF and `\\s` let them through; DEL is refused by choice."""
+    detail = check_triple_shape(I, [f"<{I}> <http://x/p> <http://x/a{ch}b> ."])
+    assert detail is not None and "not one statement" in detail
+
+
 @pytest.mark.parametrize("t,why", [
     ("} } ; CLEAR ALL ; INSERT DATA { GRAPH <g> {", "is not one statement"),
     (f"<http://other> <http://x/p> \"v\" .", "wrong subject"),
