@@ -95,7 +95,27 @@ def _fixture(**over) -> NeighboursFixture:
     return NeighboursFixture(**args)
 
 
-class _N:
+class _ReadOnlyRecorder:
+    """Base-class bookkeeping: every public operation records one transaction, ``True`` for
+    the driver's read-only mode. A defect subclass that overrides an operation is still covered;
+    one that opens a write transaction appends ``False`` itself."""
+
+    _OPS = ("neighbours",)
+    _silent_ops: tuple = ()
+
+    def __getattribute__(self, name):
+        attr = object.__getattribute__(self, name)
+        if name not in _ReadOnlyRecorder._OPS or name in object.__getattribute__(self, "_silent_ops"):
+            return attr
+
+        def recorded(*a, **k):
+            self.__dict__.setdefault("txns", []).append(True)
+            return attr(*a, **k)
+
+        return recorded
+
+
+class _N(_ReadOnlyRecorder):
     """The reference implementation. Hooks are where a defect subclass breaks one thing."""
 
     MODES: tuple = ()
@@ -204,7 +224,12 @@ class _N:
 
 def _run(reads, fixture: Optional[NeighboursFixture] = None) -> None:
     check_graph_route_reads_neighbours_contract(
-        reads=reads, fixture=fixture or _fixture(), read_audit=lambda: list(reads.audit))
+        reads=reads, fixture=fixture or _fixture(), read_audit=lambda: list(reads.audit),
+        read_only_transactions=_txns(reads))
+
+
+def _txns(store):
+    return lambda: list(store.__dict__.setdefault("txns", []))
 
 
 def _lying(items, offset, total, cap=CAP) -> CountedPage:
@@ -883,3 +908,83 @@ def test_a_store_that_does_not_declare_RESULT_CAP_fails_before_anything_is_read(
 
     with pytest.raises(ConformanceFailure, match=r"declarations: .*RESULT_CAP"):
         _run(Undeclared())
+
+
+# ── read-only transactions: the check's hook ────────────────────────────────────────────────
+
+
+def _defect(record):
+    """A store whose ``neighbours`` does ``record(self, initiator)`` before the real call."""
+
+    def neighbours(self, initiator, **kw):
+        record(self, initiator)
+        return _N.neighbours(self, initiator, **kw)
+
+    return type("neighbours_defect", (_N,), {"neighbours": neighbours})
+
+
+def _check_with_hook(store, hook) -> None:
+    check_graph_route_reads_neighbours_contract(
+        reads=store, fixture=_fixture(), read_audit=lambda: list(store.audit),
+        read_only_transactions=hook)
+
+
+def test_read_only_an_operation_that_opens_a_write_transaction_is_caught():
+    store = _defect(lambda s, who: s.txns.append(False))()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert OP in str(e.value)
+
+
+def test_read_only_a_call_that_opens_a_write_then_a_read_transaction_is_caught():
+    # ANY entry a call adds that is not exactly True fails, not only the last one.
+    store = _defect(lambda s, who: s.txns.extend([False, True]))()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert OP in str(e.value)
+
+
+def test_read_only_an_operation_that_answers_without_a_recorded_transaction_is_caught():
+    store = type("Silent", (_N,), {"_silent_ops": ("neighbours",)})()
+    with pytest.raises(ConformanceFailure, match="read-only") as e:
+        _run(store)
+    assert OP in str(e.value)
+
+
+def test_read_only_a_hook_that_gives_strings_not_bools_is_caught():
+    store = _N()
+    with pytest.raises(ConformanceFailure, match="read-only"):
+        _check_with_hook(store, lambda: ["READ"] * len(_txns(store)()))
+
+
+def test_read_only_a_refused_call_that_records_a_write_transaction_is_caught():
+    def record(s, who):
+        if who.kind != "person":
+            s.__dict__.setdefault("txns", []).append(False)
+
+    with pytest.raises(ConformanceFailure, match="read-only"):
+        _run(_defect(record)())
+
+
+def _shrinking(store):
+    """A hook that reports two phantom entries on its first call, then only the real ones."""
+    calls = []
+
+    def hook():
+        calls.append(1)
+        t = _txns(store)()
+        return t + [True, True] if len(calls) == 1 else t
+    return hook
+
+
+def test_read_only_a_hook_whose_list_shrinks_is_caught():
+    store = _N()
+    with pytest.raises(ConformanceFailure, match=r"read-only: .*shorter"):
+        _check_with_hook(store, _shrinking(store))
+
+
+def test_the_read_only_hook_is_required():
+    store = _N()
+    with pytest.raises(TypeError, match="read_only_transactions"):
+        check_graph_route_reads_neighbours_contract(
+            reads=store, fixture=_fixture(), read_audit=lambda: list(store.audit))
