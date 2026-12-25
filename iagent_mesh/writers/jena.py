@@ -60,24 +60,30 @@ from ..write_results import MeshWriteResult
 __all__ = ["JenaOntologyWriter", "check_triple_shape"]
 
 _SERVICE_OPENABLE = ("ontology.append", "ontology.replace_properties")
-_ILLEGAL_IRI_CHARS = ("<", ">", " ", "\t", "\n", "\r")
+# The one rule for an address, used for a triple's terms and for the graph, iri and predicate
+# arguments alike. SPARQL's IRIREF forbids <>"{}|^`\ and U+0000-U+0020, spelled out here, not as
+# `\s`: in a str pattern `\s` is Unicode, so it refused U+00A0, U+3000 and U+2028, which the grammar
+# allows, and it let NUL and U+0001 through, which it forbids. DEL is refused too: the grammar
+# allows it, but no address a writer is given needs a control character.
+_IRI_FORBIDDEN = r'<>"{}|^`\\\x00-\x20\x7f'
+_IRI_FORBIDDEN_CHAR = re.compile(rf'[{_IRI_FORBIDDEN}]')
 
 
 def _reject_unsafe_iri_ref(label: str, value: str) -> str | None:
     """``None`` if ``value`` is safe to interpolate into ``<...>``; otherwise the refusal detail."""
     if not value.strip():
         return f"{label} is empty"
-    for ch in _ILLEGAL_IRI_CHARS:
-        if ch in value:
-            return (
-                f"{label} contains {ch!r}, which is not a legal character inside a SPARQL IRI "
-                f"reference — refusing rather than interpolating it, since an IRI carrying '<', "
-                f"'>' or whitespace could close the reference early and inject additional SPARQL"
-            )
+    bad = _IRI_FORBIDDEN_CHAR.search(value)
+    if bad is not None:
+        return (
+            f"{label} contains {bad.group()!r}, which is not a legal character inside a SPARQL IRI "
+            f"reference — refusing rather than interpolating it, since such an IRI could close the "
+            f"reference early, inject additional SPARQL, or be read by the store as something else"
+        )
     return None
 
 
-_IRI = r'<[^<>"{}|^`\\\s]*>'
+_IRI = rf'<[^{_IRI_FORBIDDEN}]*>'
 # A backslash escape is legitimate (`\"` among them) EXCEPT a quote spelled as a unicode escape.
 _LIT = r'"(?:[^"\\\r\n]|\\(?!u0022|U00000022).)*"'
 _LANG = r'@[A-Za-z]+(?:-[A-Za-z0-9]+)*'
