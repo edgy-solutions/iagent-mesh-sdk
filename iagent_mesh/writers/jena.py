@@ -339,7 +339,10 @@ class JenaOntologyWriter:
             return MeshWriteResult.unreachable(
                 f"{self._update_url} returned {response.status_code}: {response.text[:500]}"
             )
-        if response.status_code != 200:
+        # SPARQL 1.1 Protocol: an update succeeds with any 2xx. Fuseki answers 200, but a store or
+        # a proxy that answers 204 has made the write, and calling that "failed" sends the caller
+        # into a retry. httpx does not follow redirects here, so a 3xx stays failed.
+        if not (200 <= response.status_code < 300):
             return MeshWriteResult.failed(
                 f"{self._update_url} returned {response.status_code}: {response.text[:500]}"
             )

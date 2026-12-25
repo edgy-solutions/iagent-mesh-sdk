@@ -184,6 +184,23 @@ def test_a_5xx_PROXY_status_is_UNREACHABLE_not_failed(wire, status):
     assert result.outcome == "unreachable"
 
 
+@pytest.mark.parametrize("status", [200, 201, 202, 204, 299])
+def test_any_2xx_status_is_WRITTEN(wire, status):
+    """SPARQL 1.1 Protocol: an update's success is any 2xx. A 204 from a store or a proxy made
+    the write; reporting it failed would send the caller into a retry."""
+    wire(lambda r: httpx.Response(status))
+    result = _writer().upsert(PERSON, graph="http://mesh/g", iri="http://mesh/thing", triples=["<x> a <y> ."])
+    assert result.outcome == "written"
+
+
+@pytest.mark.parametrize("status", [199, 300, 302, 400, 409])
+def test_a_status_outside_2xx_is_FAILED(wire, status):
+    wire(lambda r: httpx.Response(status, text="no"))
+    result = _writer().upsert(PERSON, graph="http://mesh/g", iri="http://mesh/thing", triples=["<x> a <y> ."])
+    assert result.outcome == "failed"
+    assert str(status) in (result.detail or "")
+
+
 def test_a_non_200_non_5xx_status_is_FAILED(wire):
     wire(lambda r: httpx.Response(400, text="parse error at line 3"))
     result = _writer().upsert(PERSON, graph="http://mesh/g", iri="http://mesh/thing", triples=["<x> a <y> ."])
