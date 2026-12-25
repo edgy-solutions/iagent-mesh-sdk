@@ -102,7 +102,17 @@ class _Ref:
                 continue
             if d != "non_class_edge" and (s not in CLASSES or t not in CLASSES):
                 continue
+            if d == "drops_outgoing_edge" and out_hit and not in_hit and r != SUB:
+                continue
+            if d == "reverses_outgoing_edge" and out_hit and not in_hit and r != SUB:
+                edges.append((t, s, r))
+                continue
+            if d == "reverses_incoming_edge" and in_hit and not out_hit and r != SUB:
+                edges.append((t, s, r))
+                continue
             edges.append((s, t, r))
+            if d == "outgoing_far_node" and out_hit and t in CLASSES:
+                nodes.add(t)
             if d == "neighbour_nodes":
                 nodes |= {x for x in (s, t) if x in CLASSES}
 
@@ -192,6 +202,12 @@ def test_the_reference_is_not_a_mesh_graph_alone_and_the_read_is_person_only():
     ("accepts_empty", "empty uris was accepted"),
     ("admits_service", "accepted a service identity"),
     ("neighbour_nodes", "a node row for"),
+    # the outgoing one-hop edge, and its far end
+    ("outgoing_far_node", "the far end of an outgoing edge"),
+    ("drops_outgoing_edge", "the outgoing edge .* was not returned"),
+    # direction: a one-hop edge returned with its ends swapped (rev-b, #49)
+    ("reverses_outgoing_edge", "the outgoing edge .* was not returned"),
+    ("reverses_incoming_edge", "the incoming edge .* was not returned"),
     # row shape
     ("node_after_edge", "a node row follows an edge row"),
     ("node_extra_key", "a node row must hold exactly"),
