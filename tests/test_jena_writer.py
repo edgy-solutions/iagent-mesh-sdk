@@ -184,7 +184,7 @@ def test_a_5xx_PROXY_status_is_UNREACHABLE_not_failed(wire, status):
     assert result.outcome == "unreachable"
 
 
-@pytest.mark.parametrize("status", [200, 201, 204])
+@pytest.mark.parametrize("status", [200, 201, 202, 204, 299])
 def test_any_2xx_status_is_WRITTEN(wire, status):
     """SPARQL 1.1 Protocol: an update's success is any 2xx. A 204 from a store or a proxy made
     the write; reporting it failed would send the caller into a retry."""
