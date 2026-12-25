@@ -681,18 +681,61 @@ def test_good_triple_shapes_pass(t):
     assert check_triple_shape(I, [t]) is None
 
 
-@pytest.mark.parametrize("ch", ["\u00a0", "\u3000", "\u2028"])
+# SPARQL's IRIREF: every C0 control and space, the eight punctuation marks, and DEL by choice.
+FORBIDDEN_IN_AN_ADDRESS = [chr(c) for c in [*range(0x21), 0x7f]] + list('<>"{}|^`\\')
+ALLOWED_THOUGH_UNICODE_CALLS_IT_SPACE = ["\u00a0", "\u3000", "\u2028"]
+
+
+@pytest.mark.parametrize("ch", ALLOWED_THOUGH_UNICODE_CALLS_IT_SPACE)
 def test_an_iri_may_carry_what_the_grammar_allows_though_unicode_calls_it_space(ch):
     """SPARQL's IRIREF forbids only U+0000-U+0020 and <>"{}|^`\\. A part address minted with a
     no-break space is a legal IRI, so the writer takes it (it used `\\s`, which refused it)."""
     assert check_triple_shape(I, [f"<{I}> <http://x/p> <http://x/a{ch}b> ."]) is None
 
 
-@pytest.mark.parametrize("ch", ["\x00", "\x01", "\x1f", "\x7f", " ", "\t"])
-def test_an_iri_carrying_a_control_character_or_space_is_refused(ch):
+@pytest.mark.parametrize("ch", FORBIDDEN_IN_AN_ADDRESS)
+def test_an_iri_carrying_a_character_iriref_forbids_is_refused(ch):
     """NUL and U+0001 are outside IRIREF and `\\s` let them through; DEL is refused by choice."""
     detail = check_triple_shape(I, [f"<{I}> <http://x/p> <http://x/a{ch}b> ."])
     assert detail is not None and "not one statement" in detail
+
+
+def _address_args(arg, value):
+    graph = value if arg == "graph" else "http://m/g"
+    iri = value if arg == "iri" else I
+    pred = value if arg == "predicate" else "http://m/p1"
+    return graph, iri, pred, [f"<{iri}> <{pred}> \"a\" ."]
+
+
+@pytest.mark.parametrize("ch", FORBIDDEN_IN_AN_ADDRESS)
+@pytest.mark.parametrize("arg", ["graph", "iri", "predicate"])
+def test_an_address_argument_is_held_to_the_same_rule_and_refused_with_no_request(wire, arg, ch):
+    """The graph, iri and predicate arguments are addresses too, so they take `_IRI`'s rule,
+    not a shorter list of six (saf, 2026-12-25)."""
+    seen = wire()
+    w, recs = _service_writer()
+    graph, iri, pred, triples = _address_args(arg, f"http://m/a{ch}b")
+    results = [w.replace_properties(SERVICE, graph=graph, iri=iri, predicates=[pred], triples=triples)]
+    if arg != "predicate":
+        results.append(w.append(SERVICE, graph=graph, iri=iri, triples=triples))
+        results.append(w.upsert(PERSON, graph=graph, iri=iri, triples=triples))
+    for r in results:
+        assert r.outcome == "refused" and f"{arg} contains {ch!r}" in r.detail
+    assert seen["n"] == 0 and recs == []
+
+
+@pytest.mark.parametrize("ch", ALLOWED_THOUGH_UNICODE_CALLS_IT_SPACE)
+@pytest.mark.parametrize("arg", ["graph", "iri", "predicate"])
+def test_an_address_argument_may_carry_what_the_grammar_allows(wire, arg, ch):
+    seen = wire()
+    w, _ = _service_writer()
+    graph, iri, pred, triples = _address_args(arg, f"http://m/a{ch}b")
+    results = [w.replace_properties(SERVICE, graph=graph, iri=iri, predicates=[pred], triples=triples)]
+    if arg != "predicate":
+        results.append(w.append(SERVICE, graph=graph, iri=iri, triples=triples))
+        results.append(w.upsert(PERSON, graph=graph, iri=iri, triples=triples))
+    assert [r.outcome for r in results] == ["written"] * len(results)
+    assert seen["n"] == len(results)
 
 
 @pytest.mark.parametrize("t,why", [
