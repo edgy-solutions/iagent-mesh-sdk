@@ -206,3 +206,15 @@ def test_class_edges_sends_its_op_name_uris_ancestors_of_max_hops_and_the_initia
     assert path == "/mesh/graph/class_edges"
     assert body == {"initiator": _WIRE_INITIATOR, "uris": ["urn:a"],
                     "ancestors_of": "urn:b", "max_hops": 3}
+
+
+def test_shape_sends_its_op_name_within_touching_and_the_initiator():
+    path, body = _sent(lambda c: c.shape(_initiator(), within="Dom", touching="Part"))
+    assert path == "/mesh/graph/shape"
+    assert body == {"initiator": _WIRE_INITIATOR, "within": "Dom", "touching": "Part"}
+
+
+def test_labels_of_sends_its_op_name_within_uri_and_the_initiator():
+    path, body = _sent(lambda c: c.labels_of(_initiator(), within="Dom", uri="urn:a"))
+    assert path == "/mesh/graph/labels_of"
+    assert body == {"initiator": _WIRE_INITIATOR, "within": "Dom", "uri": "urn:a"}

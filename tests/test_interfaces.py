@@ -421,7 +421,8 @@ def test_vector_field_is_vendor_neutral_and_requires_both_parts_non_empty():
         VectorField(name="doc_id", data_type="TEXT", indexed=True)  # extra="forbid"
 
 
-@pytest.mark.parametrize("protocol", [MeshGraph, MeshVectors])
+# MeshOntology joined 2026-12-28, batch 2 of sdk-linux's missing methods.
+@pytest.mark.parametrize("protocol", [MeshGraph, MeshVectors, MeshOntology])
 def test_store_answers_takes_no_initiator_and_returns_MeshResult(protocol):
     """ADDED 2026-12-11, item 3 of the same ruling: a liveness probe of the infrastructure has
     no person attached to it, so unlike every read above it takes no `Initiator` at all —

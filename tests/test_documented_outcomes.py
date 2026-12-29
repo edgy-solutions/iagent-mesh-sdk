@@ -26,6 +26,7 @@ from iagent_mesh.interfaces import (
     EntityIdentity,
     ExplorePage,
     MeshGraph,
+    MeshOntology,
     MeshVectors,
     NeighbourCheck,
     CountedPage,
@@ -82,6 +83,8 @@ def _build(row: dict) -> MeshResult:
         rows = ({"name": "n", "uris": []},)
     elif row["rows"].startswith("exactly one row, an ``int``"):
         rows = (0,)
+    elif row["rows"].startswith("exactly one row of ``labels`` and ``links``"):
+        rows = ({"labels": (), "links": ()},)
     else:
         pytest.fail(f"the rows cell says something this test cannot build: {row}")
 
@@ -154,6 +157,10 @@ def test_the_reads_were_found():
         "MeshGraph.class_edges",
         "MeshGraphRouteReads.neighbours",
         "MeshArtifacts.list_mine",
+        # ADDED 2026-12-28, batch 2 of sdk-linux's missing methods
+        "MeshGraph.shape", "MeshGraph.labels_of",
+        "MeshOntology.construct_where", "MeshOntology.holds_triples",
+        "MeshOntology.store_answers",
     }
 
 
@@ -174,7 +181,7 @@ def test_the_doc_and_the_docstrings_promise_the_same_outcomes():
         return [(r["outcome"].strip("`"), r["when"], r["rows"] == "none", r["detail"]) for r in rows]
 
     doc = [shape(t) for t in _tables(_DOC.read_text(encoding="utf-8"))]
-    assert len(doc) == 20
+    assert len(doc) == 25
     for name, rows in TABLED.items():
         assert shape(rows) in doc, f"{name}: docs/interfaces.md does not carry this table"
 
@@ -198,7 +205,7 @@ def test_the_shape_0_9_30_promised_is_still_refused():
         _build(old)
 
 
-@pytest.mark.parametrize("protocol", [MeshGraph, MeshVectors])
+@pytest.mark.parametrize("protocol", [MeshGraph, MeshVectors, MeshOntology])
 def test_store_answers_has_two_outcomes_and_no_others(protocol):
     rows = TABLED[f"{protocol.__name__}.store_answers"]
     assert [r["outcome"] for r in rows] == ["``answered``", "``unreachable``"]

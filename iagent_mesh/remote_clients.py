@@ -247,6 +247,21 @@ class MeshGraphRemoteClient:
             {"initiator": initiator.model_dump(mode="json"), "names": list(names)},
         )
 
+    def shape(
+        self, initiator: Initiator, *, within: str, touching: Optional[str] = None
+    ) -> MeshResult:
+        return self._call(
+            "shape",
+            {"initiator": initiator.model_dump(mode="json"), "within": within,
+             "touching": touching},
+        )
+
+    def labels_of(self, initiator: Initiator, *, within: str, uri: str) -> MeshResult:
+        return self._call(
+            "labels_of",
+            {"initiator": initiator.model_dump(mode="json"), "within": within, "uri": uri},
+        )
+
     def is_safety_critical(self, initiator: Initiator, *, mpn: str, domain: str) -> MeshResult:
         """Implemented here as an ordinary route, same mapping as every other method.
 
