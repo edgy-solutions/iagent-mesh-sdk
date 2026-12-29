@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import copy
 import itertools
+import re
 from typing import Any, Mapping, Optional, Sequence
 
 import pytest
 from pydantic import ValidationError
 
 from iagent_mesh import (
+    LABEL_NAME_PATTERN,
     RECORD_RESERVED_PROPERTIES,
     ConformanceFailure,
     DelegateIdentityRefused,
@@ -176,6 +178,7 @@ class Writer:
         ident = [(l.verb, l.target_label, tuple(sorted(l.target_key.items()))) for l in links]
         if len(set(ident)) != len(ident):
             raise ValueError("two links share one identity")
+        watermark = self.s._step(sequence)  # THE COUNTER moves first
         node, new = self.s._upsert(label, id)
         if new:
             self.s._set(node, created)
@@ -185,8 +188,8 @@ class Writer:
             self.s._set(self.s.nodes[t], l.target_properties, keep_on_none=True)
             edge = self.s.links.setdefault(((label, id), l.verb, t), {})
             self.s._set(edge, l.properties)
-        node["watermark"] = self.s._step(sequence)
-        return MeshWriteResult.written(watermark=node["watermark"])
+        node["watermark"] = watermark
+        return MeshWriteResult.written(watermark=watermark)
 
     def _update_args(self, label, equals, set_, append, only_if_absent, only_if_present,
                      sequence):
@@ -241,6 +244,8 @@ class Writer:
         _blank(verb)
         if not isinstance(source, NodeMatch) or not isinstance(target, NodeMatch):
             raise ValueError("source and target must each be a NodeMatch")
+        if not all(re.fullmatch(LABEL_NAME_PATTERN, l) for l in (*source.labels, *target.labels)):
+            raise ValueError("a label does not match LABEL_NAME_PATTERN")
         gone = [k for k in self.s.links if k[1] == verb
                 and self.s._matches(k[0], source) and self.s._matches(k[2], target)]
         for k in gone:
@@ -420,8 +425,35 @@ class IgnoresTarget(Writer):
         return super().delete_links(initiator, verb=verb, source=source, target=anything)
 
 
+class DropsListTargets(Writer):
+    """Sets only the scalar target properties, so a list such as entitled domains is lost."""
+
+    def write_record(self, initiator, *, links=(), **kw):
+        flat = [l.model_copy(update={"target_properties": {
+            k: v for k, v in l.target_properties.items() if not isinstance(v, tuple)}})
+            for l in links]
+        return super().write_record(initiator, links=flat, **kw)
+
+
+class TrustsTheNodeMatch(Writer):
+    """Leaves the label check to NodeMatch's own validation."""
+
+    def delete_links(self, initiator, *, verb, source, target):
+        initiator.require_person_or_delegate("graph.delete_links")
+        _blank(verb)
+        if not isinstance(source, NodeMatch) or not isinstance(target, NodeMatch):
+            raise ValueError("source and target must each be a NodeMatch")
+        gone = [k for k in self.s.links if k[1] == verb
+                and self.s._matches(k[0], source) and self.s._matches(k[2], target)]
+        for k in gone:
+            del self.s.links[k]
+        return MeshWriteResult.written(count=len(gone))
+
+
 @pytest.mark.parametrize("broken,index,expect", [
     (OnCreateEveryTime, 0, "on_create must be set only when the node is new"),
+    (DropsListTargets, 0, "a tuple of strings in target_properties"),
+    (TrustsTheNodeMatch, 3, "built without validation"),
     (MovesOnNoMatch, 1, "watermark=6"),
     (DeletesLinked, 2, "incoming link must stay"),
     (IgnoresTarget, 3, "expected count=2"),
@@ -472,11 +504,20 @@ def test_record_link_refuses_what_cannot_be_merged():
         dict(verb="V", target_label="S", target_key={"k": None}),
         dict(verb="V", target_label="S", target_key={"k": 1}, target_properties={"k": 2}),
         dict(verb="V", target_label="S", target_key={"k": [1]}),
+        dict(verb="V", target_label="S", target_key={"k": ("a",)}),
+        dict(verb="V", target_label="S", target_key={"k": 1}, properties={"p": ("a",)}),
+        dict(verb="V", target_label="S", target_key={"k": 1}, target_properties={"t": (1,)}),
         dict(verb="V", target_label="S", target_key={"k": 1}, properties={" ": 1}),
         dict(verb="V", target_label="S", target_key={"k": 1}, extra=1),
     ):
         with pytest.raises(ValidationError):
             RecordLink(**bad)
+
+
+def test_target_properties_take_a_list_of_strings_and_nothing_else_does():
+    link = RecordLink(verb="V", target_label="S", target_key={"k": 1},
+                      target_properties={"domains": ["A", "B"], "none": None, "one": "A"})
+    assert link.target_properties == {"domains": ("A", "B"), "none": None, "one": "A"}
 
 
 def test_record_values_keep_their_type():
@@ -497,6 +538,9 @@ def test_node_match_needs_a_label_and_a_constraint():
         dict(labels=("A",), one_of={"a": (None,)}),
         dict(labels=("A",), equals={"a": 1}, one_of={"a": (1,)}),
         dict(labels=("A",), one_of={"a": "xyz"}),
+        dict(labels=("A", "has space"), equals={"a": 1}),
+        dict(labels=("x) DETACH DELETE (n",), equals={"a": 1}),
+        dict(labels=("1digit",), equals={"a": 1}),
     ):
         with pytest.raises(ValidationError):
             NodeMatch(**bad)

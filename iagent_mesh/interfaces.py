@@ -55,6 +55,7 @@ Only the first is checkable offline. The second needs a real write and lives in 
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from types import MappingProxyType
 from typing import (
@@ -87,6 +88,7 @@ __all__ = [
     "ServiceIdentityRefused",
     "DelegateIdentityRefused",
     "MESH_GRAPH_SERVICE_READS",
+    "LABEL_NAME_PATTERN",
     "MeshGraph",
     "MeshOntology",
     "ResolveInstanceRequest",
@@ -109,6 +111,7 @@ __all__ = [
     "EdgeIdentity",
     "EdgeIdentityFilter",
     "RecordValue",
+    "TargetPropertyValue",
     "RECORD_RESERVED_PROPERTIES",
     "RecordLink",
     "NodeMatch",
@@ -367,6 +370,11 @@ MESH_GRAPH_SERVICE_READS: tuple[str, ...] = (
     "registry", "providers_for", "classes_with_a_verb", "ancestors",
     "ancestors_batch", "not_offered", "labels_for", "classes_named",
 )
+
+
+#: What a label in a :class:`NodeMatch` must match in full: an identifier, which a store can
+#: name without quoting. Added 2026-12-28 with the record writes.
+LABEL_NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_]*"
 
 
 # ── the three interfaces ─────────────────────────────────────────────────────────────────
@@ -1826,6 +1834,11 @@ class EdgeIdentityFilter(BaseModel):
 #: :attr:`RecordLink.target_properties`, where it leaves the target's value as it is.
 RecordValue = Union[StrictStr, StrictBool, StrictInt, StrictFloat, None]
 
+#: A value :attr:`RecordLink.target_properties` carries: a :data:`RecordValue`, or a tuple of
+#: strings (a list is accepted and kept as the same strings). Added 2026-12-28 for a target that
+#: holds a list, such as the domains an actor is entitled to.
+TargetPropertyValue = Union[StrictStr, StrictBool, StrictInt, StrictFloat, tuple[StrictStr, ...], None]
+
 #: Property names a record write sets itself, refused in a caller's own mappings.
 RECORD_RESERVED_PROPERTIES = ("id", "watermark")
 
@@ -1845,6 +1858,8 @@ class RecordLink(BaseModel):
     source) is shared by many records and one write should not erase what another stored.
     ``properties`` are set on the link itself, where ``None`` clears. ``target_key={"id": x}``
     names the node :meth:`MeshGraphWriter.write_node` writes at ``(target_label, x)``.
+    ``target_properties`` may also hold a tuple of strings (:data:`TargetPropertyValue`), set on
+    the target as a list.
 
     A link is identified by ``(verb, target_label, target_key)`` from its record: writing the
     same record again with the same link updates that link, never a second one beside it.
@@ -1855,7 +1870,7 @@ class RecordLink(BaseModel):
     verb: str
     target_label: str
     target_key: Mapping[str, RecordValue]
-    target_properties: Mapping[str, RecordValue] = Field(default_factory=dict)
+    target_properties: Mapping[str, TargetPropertyValue] = Field(default_factory=dict)
     properties: Mapping[str, RecordValue] = Field(default_factory=dict)
 
     @field_validator("verb", "target_label")
@@ -1886,7 +1901,8 @@ class NodeMatch(BaseModel):
 
     ADDED 2026-12-28. A node matches when it carries every label in ``labels``, every property in
     ``equals`` has that value, and every property in ``one_of`` has one of the values listed. An
-    empty ``one_of`` list matches no node. At least one property constraint is required, so an
+    empty ``one_of`` list matches no node. Each label must match :data:`LABEL_NAME_PATTERN`,
+    because a label often comes from a request and a store names it in the query text. At least one property constraint is required, so an
     end can never mean "every node of these labels" by omission, the rule
     :class:`EdgeIdentityFilter` keeps for edges.
     """
@@ -1903,6 +1919,9 @@ class NodeMatch(BaseModel):
             raise ValueError("NodeMatch.labels is empty: name at least one label")
         if any(not l.strip() for l in self.labels):
             raise ValueError("NodeMatch.labels holds a blank label")
+        bad = [l for l in self.labels if not re.fullmatch(LABEL_NAME_PATTERN, l)]
+        if bad:
+            raise ValueError(f"NodeMatch.labels {bad} do not match LABEL_NAME_PATTERN")
         if len(set(self.labels)) != len(self.labels):
             raise ValueError(f"NodeMatch.labels repeats a label: {list(self.labels)}")
         _record_keys_are_named("NodeMatch.equals", self.equals)
@@ -2242,8 +2261,16 @@ class MeshGraphWriter(Protocol):
           new, so a value such as a creation time survives every later write;
         - each :class:`RecordLink` is merged from the record outward, and its target is created
           if absent. Links the record already has and this call does not name are left alone;
-        - the counter named ``sequence`` moves up by one (it starts at 1), and the new value is
-          stored on the record as ``watermark``.
+        - the counter named ``sequence`` moves up by one, and the new value is stored on the
+          record as ``watermark``.
+
+        **THE COUNTER.** It moves FIRST, before any other write in the transaction, here and in
+        :meth:`update_records`, so two writes at once take it in the same order and neither can
+        hold what the other waits for. Where a counter of that name already exists, the write
+        continues it; only a new counter starts at 1. A reader that applies the records with a
+        higher ``watermark`` than the last it applied would skip every record written after a
+        restart from 0. How a counter is stored is the implementation's; invincible-agent's keeps
+        ``answer_artifact`` as the ``value`` of a ``WatermarkSequence`` node.
 
         It returns ``MeshWriteResult.written(watermark=...)`` with that value. On ``failed`` or
         ``unreachable`` nothing of the call is kept: no node, no link, no counter step.
@@ -2279,8 +2306,8 @@ class MeshGraphWriter(Protocol):
         and the update read the same state: no other write lands between them. On every match:
         ``set`` is set, ``None`` clearing; each ``append`` string is added to the end of that list
         property, which is created when unset. When one or more records matched, the counter
-        named ``sequence`` moves up by ONE, and that one value is stored on each as
-        ``watermark``.
+        named ``sequence`` moves up by ONE, before any record is changed (THE COUNTER, on
+        :meth:`write_record`), and that one value is stored on each as ``watermark``.
 
         It returns ``MeshWriteResult.written(count=n, watermark=w)``: ``n`` records matched, and
         ``w`` is set only when ``n`` is 1 or more. With ``n`` of 0 nothing was written and the
@@ -2329,7 +2356,8 @@ class MeshGraphWriter(Protocol):
         It returns ``MeshWriteResult.written(count=n)``, ``n`` the links deleted. ``n`` of 0 is
         a replay that found nothing left to do, not a failure. Raises ``ValueError``, before the
         store is asked, when ``verb`` is blank or ``source`` or ``target`` is not a
-        :class:`NodeMatch`.
+        :class:`NodeMatch`. It checks each label against :data:`LABEL_NAME_PATTERN` itself too,
+        so a ``NodeMatch`` built without validation cannot put a label in the query.
         """
 
 
