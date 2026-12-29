@@ -259,6 +259,8 @@ class Writer:
             raise ValueError("watermark is the sequence's, never a caller's")
         if not isinstance(target, NodeMatch):
             raise ValueError("target must be a NodeMatch")
+        if not all(re.fullmatch(LABEL_NAME_PATTERN, l) for l in (*labels, *target.labels)):
+            raise ValueError("a label does not match LABEL_NAME_PATTERN")
         targets = [k for k in self.s.nodes if self.s._matches(k, target)]
         if not targets:
             return MeshWriteResult.written(count=0)

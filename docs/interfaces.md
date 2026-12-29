@@ -1397,7 +1397,8 @@ none exists, and set `properties` on each link. A person or a delegate; a servic
   own properties are only `source_key`, set when it is made. Neither mapping may name `watermark`.
 
 Returns `written(count=n)`, `n` the number of targets linked, new or already there. Removing a link
-is `delete_links`. The docstring lists the `ValueError` cases.
+is `delete_links`. Every source label, and every target label, must match `LABEL_NAME_PATTERN`,
+checked in the method. The docstring lists the other `ValueError` cases.
 
 Conformance: `check_graph_writer_merge_links_contract(writer=..., read_incoming=...)`, where
 `read_incoming(label, id)` reads back the links into a node on the implementer's store.

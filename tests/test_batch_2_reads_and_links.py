@@ -84,8 +84,19 @@ class KeepsOnNone(Writer):
         return super().merge_links(initiator, properties=kept, **kw)
 
 
+class TrustsTheTargetMatch(Writer):
+    """Leaves the target's label check to NodeMatch's own validation."""
+
+    def merge_links(self, initiator, *, target, **kw):
+        if isinstance(target, NodeMatch) and not all(
+                re.fullmatch(LABEL_NAME_PATTERN, l) for l in target.labels):
+            target = NodeMatch(labels=("Unchecked",), equals=dict(target.equals))
+        return super().merge_links(initiator, target=target, **kw)
+
+
 @pytest.mark.parametrize("broken, expect", [
     (MakesASourceForNothing, "made a source node"),
+    (TrustsTheTargetMatch, "built without validation"),
     (AddsASecondLink, "incoming links, expected exactly one"),
     (KeepsOnNone, "None must remove the link property"),
 ])

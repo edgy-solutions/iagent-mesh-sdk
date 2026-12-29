@@ -5498,6 +5498,10 @@ def check_graph_writer_merge_links_contract(
         ("source labels as a bare str", {"source_labels": source_label}),
         ("a source label twice", {"source_labels": (source_label, source_label)}),
         ("a blank source label", {"source_labels": (source_label, " ")}),
+        ("a source label that is not a label name", {"source_labels": (source_label, "a b")}),
+        ("a target NodeMatch built without validation, holding a label that is not a label "
+         "name", {"target": NodeMatch.model_construct(labels=("x) DETACH DELETE (n",),
+                                                     equals={"ingest": "i-1"}, one_of={})}),
         ("an empty source key", {"source_key": {}}),
         ("None in the source key", {"source_key": {"mpn": None}}),
         ("watermark in the source key", {"source_key": {"mpn": "a", "watermark": 1}}),

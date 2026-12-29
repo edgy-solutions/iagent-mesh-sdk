@@ -2535,10 +2535,11 @@ class MeshGraphWriter(Protocol):
         linked, whether each link was new or already there.
 
         Raises ``ValueError`` before the store is asked when any of these holds: ``verb`` is
-        blank; ``source_labels`` is empty, a bare ``str``, holds a blank label or holds one
-        twice; ``source_key`` is empty, has a blank name, holds ``None`` or names
+        blank; ``source_labels`` is empty, a bare ``str``, holds a blank label, holds one
+        twice, or holds one that does not match :data:`LABEL_NAME_PATTERN`; ``source_key`` is empty, has a blank name, holds ``None`` or names
         ``watermark``; ``properties`` has a blank name or names ``watermark``; a value is not a
-        :data:`RecordValue`; ``target`` is not a :class:`NodeMatch`.
+        :data:`RecordValue`; ``target`` is not a :class:`NodeMatch`. It checks ``target``'s labels
+        against :data:`LABEL_NAME_PATTERN` itself too, as :meth:`delete_links` does.
         """
 
 
