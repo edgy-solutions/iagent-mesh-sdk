@@ -6,6 +6,20 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+### Added
+- Batch 1 of sdk-linux's table of raw writes and reads with no SDK method: four `MeshGraphWriter` writes and one `MeshArtifacts` read. Each write admits a person or a delegate and refuses a service.
+- `MeshGraphWriter.write_record(initiator, *, label, id, properties, on_create={}, links=(), sequence)` writes one record, its links and its watermark in one transaction. It upserts the node at `(label, id)`, sets `on_create` only when the node is new, merges each `RecordLink` outward, and moves the counter `sequence` by one, storing the value as the record's `watermark`. It returns `written(watermark=w)`.
+- `MeshGraphWriter.update_records(initiator, *, label, equals, set={}, append={}, only_if_absent=(), only_if_present=(), sequence)` updates every matching record in one transaction and stores one new counter value on each. It returns `written(count=n, watermark=w)`; with `n` of 0 nothing moves. `equals` may not be empty.
+- `MeshGraphWriter.delete_node_if_unlinked(initiator, *, label, id)` deletes a node only if no link touches it, and returns `written(count=1)` or `written(count=0)`.
+- `MeshGraphWriter.delete_links(initiator, *, verb, source, target)` deletes the `verb` links between nodes matching two `NodeMatch` ends, never a node, and returns `written(count=n)`.
+- `MeshArtifacts.list_mine(initiator, *, kind, newest_by, limit, equals={}, present=(), fields=())` lists the caller's own artifacts of a kind, newest first. It admits a person only: a service raises `ServiceIdentityRefused` and a delegate `DelegateIdentityRefused`.
+- `RecordValue` (`str`, `bool`, `int`, `float` or `None`, never coerced), `RECORD_RESERVED_PROPERTIES` (`id`, `watermark`), and the frozen models `RecordLink` and `NodeMatch`. A `NodeMatch` needs at least one property constraint.
+- `MeshWriteResult` gains optional `count` and `watermark` ints, allowed only on `written`, and `MeshWriteResult.written(count=..., watermark=...)`. Every existing write leaves them unset.
+- Conformance: `check_graph_writer_write_record_contract`, `check_graph_writer_update_records_contract`, `check_graph_writer_delete_node_if_unlinked_contract`, `check_graph_writer_delete_links_contract`, and `check_mesh_artifacts_list_mine_contract` with its frozen `ListMineFixture`, all exported from the package root.
+- `MeshGraphWriter` and `MeshArtifacts` are `runtime_checkable`, so an implementation without the new methods stops passing `isinstance`. A consumer that moves its pin to a release with this change must add them in that same change.
+
 ## 0.9.37 — released 2026-12-25
 
 ### Changed

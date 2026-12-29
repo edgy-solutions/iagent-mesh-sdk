@@ -67,7 +67,17 @@ from typing import (
     runtime_checkable,
 )
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from .results import MeshResult
 from .write_results import MeshWriteResult
@@ -98,6 +108,10 @@ __all__ = [
     "Embedder",
     "EdgeIdentity",
     "EdgeIdentityFilter",
+    "RecordValue",
+    "RECORD_RESERVED_PROPERTIES",
+    "RecordLink",
+    "NodeMatch",
     "MeshGraphWriter",
     "MeshVectorsWriter",
     "PayloadValue",
@@ -1356,6 +1370,47 @@ class MeshArtifacts(Protocol):
         refuses to support.
         """
 
+    def list_mine(
+        self,
+        initiator: Initiator,
+        *,
+        kind: str,
+        newest_by: str,
+        limit: int,
+        equals: Mapping[str, RecordValue] = MappingProxyType({}),
+        present: Sequence[str] = (),
+        fields: Sequence[str] = (),
+    ) -> MeshResult:
+        """The caller's OWN artifacts of kind ``kind``, newest first. A person only:
+        ``initiator.require_person("artifacts.list_mine")`` refuses a service with
+        :class:`ServiceIdentityRefused` and a delegate with :class:`DelegateIdentityRefused`.
+
+        **ADDED 2026-12-28**, for a read of a person's own recent records (sdk-linux's table,
+        row 3). "Own" is the artifacts the store holds as produced for ``initiator.subject``;
+        how it holds that is the implementation's business. Another person's artifacts never
+        appear, whatever the caller is otherwise entitled to see.
+
+        An artifact is listed when each property in ``equals`` has that value and each name in
+        ``present`` is set on it. Rows are ordered by ``newest_by``, greatest first, ties by
+        ``id`` ascending, and an artifact without ``newest_by`` after every one with it. At most
+        ``limit`` rows come back. Each row is a dict of ``id`` and the requested ``fields`` the
+        artifact carries; a requested field it does not carry is ABSENT from the row, not
+        ``None``.
+
+        Raises ``ValueError``, before the store is asked, when ``kind`` or ``newest_by`` is
+        blank; when ``limit`` is not an ``int`` of 1 or more (a ``bool`` is not); when a name in
+        ``equals``, ``present`` or ``fields`` is blank; when ``equals`` compares with ``None`` or
+        a value is not a :data:`RecordValue`; when ``fields`` repeats a name or names ``id``
+        (always returned); or when ``present`` or ``fields`` is a bare ``str``.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more of the caller's artifacts match | one or more, each a dict of ``id`` and the requested fields the artifact carries | none |
+        | ``empty`` | the store was asked and none of the caller's artifacts match | none | none |
+        | ``failed`` | the store was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+
 
 class DataRef(BaseModel):
     """A handle onto a tabular read — never the data. **RULED 2026-11-02** (architect, via Chris,
@@ -1765,6 +1820,106 @@ class EdgeIdentityFilter(BaseModel):
         return self
 
 
+#: A value a record, a record link or a :class:`NodeMatch` carries: a string, a boolean, an int,
+#: a float, or ``None``. Nothing is coerced: ``"1"`` stays a string and ``True`` stays a boolean.
+#: Where a value is written, ``None`` clears the property, except on
+#: :attr:`RecordLink.target_properties`, where it leaves the target's value as it is.
+RecordValue = Union[StrictStr, StrictBool, StrictInt, StrictFloat, None]
+
+#: Property names a record write sets itself, refused in a caller's own mappings.
+RECORD_RESERVED_PROPERTIES = ("id", "watermark")
+
+
+def _record_keys_are_named(where: str, values: Mapping[str, object]) -> None:
+    for k in values:
+        if not isinstance(k, str) or not k.strip():
+            raise ValueError(f"{where} has a blank property name {k!r}")
+
+
+class RecordLink(BaseModel):
+    """One link :meth:`MeshGraphWriter.write_record` merges from the record it writes, outward.
+
+    ADDED 2026-12-28. The target is the node of ``target_label`` whose properties equal
+    ``target_key``; it is created if absent. ``target_properties`` are then set on the target,
+    and a ``None`` among them leaves the target's existing value, because a target (an actor, a
+    source) is shared by many records and one write should not erase what another stored.
+    ``properties`` are set on the link itself, where ``None`` clears. ``target_key={"id": x}``
+    names the node :meth:`MeshGraphWriter.write_node` writes at ``(target_label, x)``.
+
+    A link is identified by ``(verb, target_label, target_key)`` from its record: writing the
+    same record again with the same link updates that link, never a second one beside it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    verb: str
+    target_label: str
+    target_key: Mapping[str, RecordValue]
+    target_properties: Mapping[str, RecordValue] = Field(default_factory=dict)
+    properties: Mapping[str, RecordValue] = Field(default_factory=dict)
+
+    @field_validator("verb", "target_label")
+    @classmethod
+    def _name_is_not_blank(cls, v: str, info) -> str:
+        if not v.strip():
+            raise ValueError(f"RecordLink.{info.field_name} is blank")
+        return v
+
+    @model_validator(mode="after")
+    def _key_is_whole(self) -> "RecordLink":
+        if not self.target_key:
+            raise ValueError("RecordLink.target_key is empty: a target merged on nothing would "
+                             "be every node of its label")
+        for where in ("target_key", "target_properties", "properties"):
+            _record_keys_are_named(f"RecordLink.{where}", getattr(self, where))
+        if any(v is None for v in self.target_key.values()):
+            raise ValueError("RecordLink.target_key holds None: a target cannot be merged on a "
+                             "missing value")
+        both = sorted(set(self.target_key) & set(self.target_properties))
+        if both:
+            raise ValueError(f"RecordLink names {both} in both target_key and target_properties")
+        return self
+
+
+class NodeMatch(BaseModel):
+    """Which nodes one end of :meth:`MeshGraphWriter.delete_links` names.
+
+    ADDED 2026-12-28. A node matches when it carries every label in ``labels``, every property in
+    ``equals`` has that value, and every property in ``one_of`` has one of the values listed. An
+    empty ``one_of`` list matches no node. At least one property constraint is required, so an
+    end can never mean "every node of these labels" by omission, the rule
+    :class:`EdgeIdentityFilter` keeps for edges.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    labels: tuple[str, ...]
+    equals: Mapping[str, RecordValue] = Field(default_factory=dict)
+    one_of: Mapping[str, tuple[RecordValue, ...]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _is_constrained(self) -> "NodeMatch":
+        if not self.labels:
+            raise ValueError("NodeMatch.labels is empty: name at least one label")
+        if any(not l.strip() for l in self.labels):
+            raise ValueError("NodeMatch.labels holds a blank label")
+        if len(set(self.labels)) != len(self.labels):
+            raise ValueError(f"NodeMatch.labels repeats a label: {list(self.labels)}")
+        _record_keys_are_named("NodeMatch.equals", self.equals)
+        _record_keys_are_named("NodeMatch.one_of", self.one_of)
+        if not self.equals and not self.one_of:
+            raise ValueError("NodeMatch with no property constraint matches every node of its "
+                             "labels; refused, so 'all of them' is never reachable by omission")
+        if any(v is None for v in self.equals.values()) or any(
+                v is None for vs in self.one_of.values() for v in vs):
+            raise ValueError("NodeMatch compares a property with None; a missing value is not a "
+                             "value to match")
+        both = sorted(set(self.equals) & set(self.one_of))
+        if both:
+            raise ValueError(f"NodeMatch names {both} in both equals and one_of")
+        return self
+
+
 @runtime_checkable
 class MeshGraphWriter(Protocol):
     """Named writes over the property graph. **NO DERIVED INVENTORY EXISTS FOR THIS ONE, and that
@@ -1883,6 +2038,12 @@ class MeshGraphWriter(Protocol):
     read-back of the predicate edge it has just written. Because this Protocol is
     ``runtime_checkable``, an implementation without ``edge_payloads`` stops passing
     ``isinstance(x, MeshGraphWriter)``.
+
+    **AMENDED AGAIN, 2026-12-28.** ``write_record``, ``update_records``,
+    ``delete_node_if_unlinked`` and ``delete_links`` joined, from sdk-linux's table of raw writes
+    with no SDK method. The two that report a number use :attr:`MeshWriteResult.count`; the two
+    that move a counter use :attr:`MeshWriteResult.watermark`. An implementation without them
+    stops passing ``isinstance(x, MeshGraphWriter)``.
     """
 
     def write_edge(
@@ -2055,6 +2216,120 @@ class MeshGraphWriter(Protocol):
         two storage-level options. A caller who wants delete-then-clean-edges can always do that
         itself with an explicit ``delete_edges`` call first, regardless of which choice this
         method's own implementation makes — that composition works under either.
+        """
+
+    def write_record(
+        self,
+        initiator: Initiator,
+        *,
+        label: str,
+        id: str,
+        properties: Mapping[str, RecordValue],
+        on_create: Mapping[str, RecordValue] = MappingProxyType({}),
+        links: Sequence[RecordLink] = (),
+        sequence: str,
+    ) -> MeshWriteResult:
+        """Write one record, its links and its watermark in ONE transaction. Person or delegate
+        only: ``initiator.require_person_or_delegate("graph.write_record")`` refuses a service.
+
+        **ADDED 2026-12-28**, for a writer that today keeps a record, the links from it and a
+        change counter in step by hand (sdk-linux's table, row 1).
+
+        In one transaction:
+
+        - the node at ``(label, id)`` is upserted, as :meth:`write_node` does, and ``properties``
+          are set on it, ``None`` clearing a property. ``on_create`` is set only when the node is
+          new, so a value such as a creation time survives every later write;
+        - each :class:`RecordLink` is merged from the record outward, and its target is created
+          if absent. Links the record already has and this call does not name are left alone;
+        - the counter named ``sequence`` moves up by one (it starts at 1), and the new value is
+          stored on the record as ``watermark``.
+
+        It returns ``MeshWriteResult.written(watermark=...)`` with that value. On ``failed`` or
+        ``unreachable`` nothing of the call is kept: no node, no link, no counter step.
+
+        Raises ``ValueError``, before the store is asked, when ``label``, ``id`` or ``sequence`` is
+        blank; when a property name is blank or one of :data:`RECORD_RESERVED_PROPERTIES`; when
+        a value is not a :data:`RecordValue`; when a name is in both ``properties`` and
+        ``on_create``; when an entry of ``links`` is not a :class:`RecordLink`; or when two links
+        share ``(verb, target_label, target_key)``.
+        """
+
+    def update_records(
+        self,
+        initiator: Initiator,
+        *,
+        label: str,
+        equals: Mapping[str, RecordValue],
+        set: Mapping[str, RecordValue] = MappingProxyType({}),
+        append: Mapping[str, str] = MappingProxyType({}),
+        only_if_absent: Sequence[str] = (),
+        only_if_present: Sequence[str] = (),
+        sequence: str,
+    ) -> MeshWriteResult:
+        """Update every ``label`` record that matches, and move the watermark, in ONE
+        transaction. Person or delegate only:
+        ``initiator.require_person_or_delegate("graph.update_records")`` refuses a service.
+
+        **ADDED 2026-12-28**, for an archive toggle and a stamp over a case's records (sdk-linux's
+        table, row 2).
+
+        A record matches when each property in ``equals`` has that value, each name in
+        ``only_if_absent`` is unset on it, and each name in ``only_if_present`` is set. The match
+        and the update read the same state: no other write lands between them. On every match:
+        ``set`` is set, ``None`` clearing; each ``append`` string is added to the end of that list
+        property, which is created when unset. When one or more records matched, the counter
+        named ``sequence`` moves up by ONE, and that one value is stored on each as
+        ``watermark``.
+
+        It returns ``MeshWriteResult.written(count=n, watermark=w)``: ``n`` records matched, and
+        ``w`` is set only when ``n`` is 1 or more. With ``n`` of 0 nothing was written and the
+        counter did not move; that is how "already in that state" reads. On ``failed`` or
+        ``unreachable`` nothing of the call is kept.
+
+        Raises ``ValueError``, before the store is asked, when ``label`` or ``sequence`` is
+        blank; when ``equals`` is empty (it would match every record of the label) or compares
+        with ``None``; when ``set`` and ``append`` are both empty, or share a name; when ``set``
+        or ``append`` names one of :data:`RECORD_RESERVED_PROPERTIES`; when a name is blank or a
+        value is not a :data:`RecordValue` (an ``append`` value must be a string); or when a name
+        is in both ``only_if_absent`` and ``only_if_present``. A bare ``str`` given for either of
+        those two is a ``ValueError`` too: it is not a sequence of names.
+        """
+
+    def delete_node_if_unlinked(
+        self, initiator: Initiator, *, label: str, id: str
+    ) -> MeshWriteResult:
+        """Delete the node at ``(label, id)`` only if no link of any type or direction touches
+        it. Person or delegate only:
+        ``initiator.require_person_or_delegate("graph.delete_node_if_unlinked")`` refuses a
+        service.
+
+        **ADDED 2026-12-28**, for a cleanup that must never take a node still in use (sdk-linux's
+        table, row 4). It is a new method, not a mode of :meth:`delete_node`, because that
+        method's handling of a linked node is the implementation's choice and this one's is
+        not.
+
+        It returns ``MeshWriteResult.written(count=1)`` when the node was deleted, and
+        ``written(count=0)`` when there is no such node or it is still linked. :meth:`has_node`
+        tells those two apart. Raises ``ValueError``, before the store is asked, when ``label``
+        or ``id`` is blank.
+        """
+
+    def delete_links(
+        self, initiator: Initiator, *, verb: str, source: NodeMatch, target: NodeMatch
+    ) -> MeshWriteResult:
+        """Delete every ``verb`` link from a node matching ``source`` to a node matching
+        ``target``. Never deletes a node. Person or delegate only:
+        ``initiator.require_person_or_delegate("graph.delete_links")`` refuses a service.
+
+        **ADDED 2026-12-28**, for removing the links one ingest wrote between two kinds of node
+        (sdk-linux's table, row 5). It is a new method beside :meth:`delete_edges`, which keys on
+        :class:`EdgeIdentity` and cannot name the nodes at either end.
+
+        It returns ``MeshWriteResult.written(count=n)``, ``n`` the links deleted. ``n`` of 0 is
+        a replay that found nothing left to do, not a failure. Raises ``ValueError``, before the
+        store is asked, when ``verb`` is blank or ``source`` or ``target`` is not a
+        :class:`NodeMatch`.
         """
 
 

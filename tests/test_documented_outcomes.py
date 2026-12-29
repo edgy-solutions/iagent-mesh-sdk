@@ -153,6 +153,7 @@ def test_the_reads_were_found():
         "MeshGraphWriter.edge_payloads",
         "MeshGraph.class_edges",
         "MeshGraphRouteReads.neighbours",
+        "MeshArtifacts.list_mine",
     }
 
 
@@ -173,7 +174,7 @@ def test_the_doc_and_the_docstrings_promise_the_same_outcomes():
         return [(r["outcome"].strip("`"), r["when"], r["rows"] == "none", r["detail"]) for r in rows]
 
     doc = [shape(t) for t in _tables(_DOC.read_text(encoding="utf-8"))]
-    assert len(doc) == 19
+    assert len(doc) == 20
     for name, rows in TABLED.items():
         assert shape(rows) in doc, f"{name}: docs/interfaces.md does not carry this table"
 

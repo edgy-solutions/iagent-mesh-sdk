@@ -57,6 +57,8 @@ from .interfaces import (
     MeshGraphExplore,
     MeshGraphRouteReads,
     NeighbourCheck,
+    NodeMatch,
+    RecordLink,
     RedactionRecord,
     RoutePage,
     ServiceIdentityRefused,
@@ -117,6 +119,12 @@ __all__ = [
     "check_mesh_graph_class_edges_contract",
     "NeighboursFixture",
     "check_graph_route_reads_neighbours_contract",
+    "check_graph_writer_write_record_contract",
+    "check_graph_writer_update_records_contract",
+    "check_graph_writer_delete_node_if_unlinked_contract",
+    "check_graph_writer_delete_links_contract",
+    "ListMineFixture",
+    "check_mesh_artifacts_list_mine_contract",
 ]
 
 
@@ -4778,3 +4786,529 @@ def check_graph_route_reads_neighbours_contract(
         else:
             _fail(op, f"C3: a {who.kind} with a blank of_identity was served ({got.outcome!r}) "
                       f"instead of refused with {refusal.__name__}")
+
+
+# ── 2026-12-28: the record writes and the owner read, from sdk-linux's table (batch 1) ─────────
+#
+# The four writer checks take the writer itself and two read-backs on the implementer's store,
+# because MeshGraphWriter has no read of a node's properties or of its links:
+#   read_node(label, id)  -> the node's properties as a Mapping, or None when there is no node;
+#   read_links(label, id) -> the links FROM that node, one (verb, target_label, target_id,
+#                            link properties) tuple each, where target_id is the target's "id".
+# Each check writes its own records through the writer, under labels and a sequence name it is
+# given, so it needs a store that is empty under those labels and has never moved that sequence.
+
+ReadNode = Callable[[str, str], Optional[Mapping[str, Any]]]
+ReadLinks = Callable[[str, str], Sequence[tuple]]
+
+_CONF_PERSON = Initiator(subject="conformance-person", kind="person")
+_CONF_SERVICE = Initiator(subject="conformance-service", kind="service")
+
+
+def _refuses_service(op: str, call: Callable[[Initiator], Any]) -> None:
+    try:
+        got = call(_CONF_SERVICE)
+    except ServiceIdentityRefused:
+        return
+    except Exception as e:  # noqa: BLE001
+        _fail(op, f"a service identity must be refused with ServiceIdentityRefused, got "
+                  f"{type(e).__name__}: {e}")
+    _fail(op, f"accepted a SERVICE identity ({got!r}). Writes admit a person or a delegate only")
+
+
+def _raises_value_error(op: str, why: str, call: Callable[[], Any]) -> None:
+    try:
+        got = call()
+    except ValueError:
+        return
+    except Exception as e:  # noqa: BLE001
+        _fail(op, f"{why}: must raise ValueError before the store is asked, got "
+                  f"{type(e).__name__}: {e}")
+    _fail(op, f"{why}: must raise ValueError before the store is asked, got {got!r}")
+
+
+def _written(op: str, what: str, result: Any) -> MeshWriteResult:
+    if not isinstance(result, MeshWriteResult):
+        _fail(op, f"{what}: returned {type(result).__name__}, not MeshWriteResult")
+    if result.outcome != "written":
+        _fail(op, f"{what}: outcome={result.outcome!r} detail={result.detail!r}, not 'written'")
+    return result
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    """Equal AND the same type, so 1, 1.0, True and "1" are four different values."""
+    return type(a) is type(b) and a == b
+
+
+def _cleared(node: Mapping[str, Any], name: str) -> bool:
+    return name not in node or node[name] is None
+
+
+def check_graph_writer_write_record_contract(
+    *,
+    writer: Any,
+    read_node: ReadNode,
+    read_links: ReadLinks,
+    label: str = "ConformanceRecord",
+    target_label: str = "ConformanceTarget",
+    sequence: str = "conformance_record",
+) -> None:
+    """Proves ``writer.write_record`` upserts, keeps ``on_create`` from the first write, clears
+    on ``None``, merges a link rather than adding a second, leaves a target's value on ``None``,
+    keeps each value's type, and moves the sequence by exactly one per call and not at all on a
+    refused call.
+
+    What it cannot prove is that a write failing half-way keeps nothing: no store-neutral way to
+    fail one half-way exists. An implementation proves that in its own tests.
+    """
+    op = "graph.write_record"
+    _refuses_service(op, lambda who: writer.write_record(
+        who, label=label, id="svc", properties={}, sequence=sequence))
+
+    def link(**kw) -> RecordLink:
+        return RecordLink(verb="FOR", target_label=target_label, target_key={"id": "t-1"}, **kw)
+
+    first = _written(op, "the first write", writer.write_record(
+        _CONF_PERSON, label=label, id="r-1",
+        properties={"status": "open", "n": 1, "ratio": 0.5, "flag": True, "gone": "x"},
+        on_create={"created": "first"},
+        links=[link(target_properties={"tag": "first"}, properties={"w": 1})],
+        sequence=sequence))
+    if first.watermark != 1:
+        _fail(op, f"the first write on a new sequence must carry watermark=1, got "
+                  f"{first.watermark!r}")
+    node1 = read_node(label, "r-1")
+    if node1 is None:
+        _fail(op, "the write reported written and read_node finds no node")
+    node1 = dict(node1)
+    for k, v in {"status": "open", "n": 1, "ratio": 0.5, "flag": True, "gone": "x",
+                 "created": "first", "watermark": 1}.items():
+        if not _same_value(node1.get(k), v):
+            _fail(op, f"after the first write {k!r} reads back {node1.get(k)!r}, expected {v!r} "
+                      f"(the same value and type)")
+
+    second = _written(op, "the second write to the same (label, id)", writer.write_record(
+        _CONF_PERSON, label=label, id="r-1",
+        properties={"status": "closed", "n": 2, "gone": None},
+        on_create={"created": "second"},
+        links=[link(target_properties={"tag": None}, properties={"w": 2})],
+        sequence=sequence))
+    if second.watermark != 2:
+        _fail(op, f"the second write must move the sequence by exactly one, to 2, got "
+                  f"{second.watermark!r}")
+    node2 = read_node(label, "r-1")
+    if node2 is None:
+        _fail(op, "the second write reported written and read_node finds no node")
+    node2 = dict(node2)
+    assert_fixture_discriminates(f"{op} first vs second write", node1, node2,
+                                 describe=lambda n: n.get("status"))
+    if not _same_value(node2.get("status"), "closed") or not _same_value(node2.get("n"), 2):
+        _fail(op, f"the second write did not update the node in place: {node2!r}")
+    if not _cleared(node2, "gone"):
+        _fail(op, f"a None in properties must clear the property, it reads {node2['gone']!r}")
+    if not _same_value(node2.get("created"), "first"):
+        _fail(op, f"on_create must be set only when the node is new; 'created' reads "
+                  f"{node2.get('created')!r} after the second write, not 'first'")
+    if not _same_value(node2.get("watermark"), 2):
+        _fail(op, f"the record's watermark must be the value the write returned (2), reads "
+                  f"{node2.get('watermark')!r}")
+
+    links = [tuple(l) for l in read_links(label, "r-1")]
+    if len(links) != 1:
+        _fail(op, f"writing the same link twice must leave ONE link, read_links gives {links!r}")
+    verb, t_label, t_id, props = links[0]
+    if (verb, t_label, t_id) != ("FOR", target_label, "t-1"):
+        _fail(op, f"the link reads back as {(verb, t_label, t_id)!r}, not "
+                  f"{('FOR', target_label, 't-1')!r}")
+    if not _same_value(dict(props).get("w"), 2):
+        _fail(op, f"the second write's link properties must replace the first's; 'w' reads "
+                  f"{dict(props).get('w')!r}")
+    target = read_node(target_label, "t-1")
+    if target is None:
+        _fail(op, "the link's target was not created")
+    if not _same_value(dict(target).get("tag"), "first"):
+        _fail(op, f"a None in target_properties must leave the target's value; 'tag' reads "
+                  f"{dict(target).get('tag')!r}, not 'first'")
+
+    for why, kw in (
+        ("a blank id", dict(id=" ", properties={})),
+        ("a blank sequence", dict(id="r-x", properties={}, sequence=" ")),
+        ("'watermark' in properties", dict(id="r-x", properties={"watermark": 9})),
+        ("'id' in on_create", dict(id="r-x", properties={}, on_create={"id": "y"})),
+        ("a list value", dict(id="r-x", properties={"tags": ["a"]})),
+        ("a name in both properties and on_create",
+         dict(id="r-x", properties={"a": 1}, on_create={"a": 2})),
+        ("two links with one identity", dict(id="r-x", properties={}, links=[link(), link()])),
+        ("a link that is not a RecordLink", dict(id="r-x", properties={}, links=[{"verb": "V"}])),
+    ):
+        args = {"label": label, "sequence": sequence, **kw}
+        _raises_value_error(op, why, lambda: writer.write_record(_CONF_PERSON, **args))
+    if read_node(label, "r-x") is not None:
+        _fail(op, "a refused write left a node behind")
+
+    third = _written(op, "a write to a second record", writer.write_record(
+        _CONF_PERSON, label=label, id="r-2", properties={}, sequence=sequence))
+    if third.watermark != 3:
+        _fail(op, f"the sequence is shared by every record that names it, and a refused call "
+                  f"must not move it: the next write must carry 3, got {third.watermark!r}")
+
+
+def check_graph_writer_update_records_contract(
+    *,
+    writer: Any,
+    read_node: ReadNode,
+    label: str = "ConformanceUpdated",
+    sequence: str = "conformance_update",
+) -> None:
+    """Proves ``writer.update_records`` updates exactly the matching records, honours
+    ``only_if_absent`` and ``only_if_present``, appends in order, reports the count, gives every
+    matched record the ONE watermark it took, and moves nothing when nothing matched.
+
+    It writes its three records with ``write_record``, so that method must conform too.
+    """
+    op = "graph.update_records"
+    _refuses_service(op, lambda who: writer.update_records(
+        who, label=label, equals={"case": "c1"}, set={"x": 1}, sequence=sequence))
+
+    for rid, case in (("u-1", "c1"), ("u-2", "c1"), ("u-3", "c2")):
+        _written(op, f"writing {rid}", writer.write_record(
+            _CONF_PERSON, label=label, id=rid, properties={"case": case}, sequence=sequence))
+
+    def update(**kw) -> MeshWriteResult:
+        return _written(op, f"update_records({kw!r})", writer.update_records(
+            _CONF_PERSON, label=label, sequence=sequence, **kw))
+
+    def node(rid: str) -> dict:
+        got = read_node(label, rid)
+        if got is None:
+            _fail(op, f"read_node finds no {rid!r}, which write_record wrote")
+        return dict(got)
+
+    stamped = update(equals={"case": "c1"}, set={"seeded_by": "s"})
+    if stamped.count != 2 or stamped.watermark != 4:
+        _fail(op, f"two records match case=c1 and the sequence stood at 3: expected count=2 "
+                  f"watermark=4, got count={stamped.count!r} watermark={stamped.watermark!r}")
+    for rid in ("u-1", "u-2"):
+        n = node(rid)
+        if not _same_value(n.get("seeded_by"), "s") or not _same_value(n.get("watermark"), 4):
+            _fail(op, f"{rid} matched and reads {n!r}; every match gets 'set' and the one "
+                      f"watermark the call took")
+    other = node("u-3")
+    assert_fixture_discriminates(f"{op} matched vs unmatched", node("u-1"), other,
+                                 describe=lambda n: n.get("seeded_by"))
+    if not _same_value(other.get("watermark"), 3):
+        _fail(op, f"u-3 did not match and its watermark moved: {other!r}")
+
+    arch = dict(equals={"id": "u-1"}, only_if_absent=("archived_at",),
+                set={"archived_at": 100, "archived_by": "p"}, append={"history": "e1"})
+    done = update(**arch)
+    if done.count != 1 or done.watermark != 5:
+        _fail(op, f"archiving u-1: expected count=1 watermark=5, got count={done.count!r} "
+                  f"watermark={done.watermark!r}")
+    again = update(**arch)
+    if again.count != 0 or again.watermark is not None:
+        _fail(op, f"archiving u-1 again must match nothing (only_if_absent) and carry no "
+                  f"watermark, got count={again.count!r} watermark={again.watermark!r}")
+    n = node("u-1")
+    if not _same_value(n.get("watermark"), 5) or list(n.get("history") or ()) != ["e1"]:
+        _fail(op, f"a call that matched nothing changed u-1: {n!r}")
+
+    undone = update(equals={"id": "u-1"}, only_if_present=("archived_at",),
+                    set={"archived_at": None, "archived_by": None}, append={"history": "e2"})
+    if undone.count != 1 or undone.watermark != 6:
+        _fail(op, f"unarchiving u-1: expected count=1 watermark=6 (the repeat above must not "
+                  f"have moved the sequence), got count={undone.count!r} "
+                  f"watermark={undone.watermark!r}")
+    n = node("u-1")
+    if not _cleared(n, "archived_at") or list(n.get("history") or ()) != ["e1", "e2"]:
+        _fail(op, f"unarchive must clear archived_at and append e2 after e1: {n!r}")
+
+    for why, kw in (
+        ("an empty equals", dict(equals={}, set={"x": 1})),
+        ("equals with None", dict(equals={"case": None}, set={"x": 1})),
+        ("nothing to set or append", dict(equals={"case": "c1"})),
+        ("one name in set and append", dict(equals={"case": "c1"}, set={"h": "a"},
+                                            append={"h": "b"})),
+        ("'watermark' in set", dict(equals={"case": "c1"}, set={"watermark": 1})),
+        ("a non-string append", dict(equals={"case": "c1"}, append={"h": 1})),
+        ("one name in both conditions", dict(equals={"case": "c1"}, set={"x": 1},
+                                             only_if_absent=("a",), only_if_present=("a",))),
+        ("a bare str condition", dict(equals={"case": "c1"}, set={"x": 1},
+                                      only_if_absent="archived_at")),
+    ):
+        args = {"label": label, "sequence": sequence, **kw}
+        _raises_value_error(op, why, lambda: writer.update_records(_CONF_PERSON, **args))
+    if "x" in node("u-1"):
+        _fail(op, "a refused update changed a record")
+
+    last = update(equals={"case": "c2"}, set={"x": 1})
+    if last.count != 1 or last.watermark != 7:
+        _fail(op, f"refused calls must not move the sequence: expected watermark=7, got "
+                  f"count={last.count!r} watermark={last.watermark!r}")
+
+
+def check_graph_writer_delete_node_if_unlinked_contract(
+    *,
+    writer: Any,
+    label: str = "ConformanceUnlinked",
+    sequence: str = "conformance_unlinked",
+) -> None:
+    """Proves ``writer.delete_node_if_unlinked`` deletes a node with no link, keeps a node with a
+    link in either direction, and reports which with ``count``. It links nodes with
+    ``write_record`` and reads them back with ``has_node``, so both must conform too."""
+    op = "graph.delete_node_if_unlinked"
+    _refuses_service(op, lambda who: writer.delete_node_if_unlinked(who, label=label, id="x"))
+
+    def present(rid: str) -> bool:
+        got = writer.has_node(_CONF_PERSON, label=label, id=rid)
+        if got.outcome not in ("answered", "empty"):
+            _fail(op, f"has_node({rid!r}) gave {got.outcome!r}; nothing to verify against")
+        return got.outcome == "answered"
+
+    def delete(rid: str) -> MeshWriteResult:
+        return _written(op, f"deleting {rid!r}", writer.delete_node_if_unlinked(
+            _CONF_PERSON, label=label, id=rid))
+
+    _written(op, "write_node", writer.write_node(_CONF_PERSON, label=label, id="lonely"))
+    _written(op, "write_record with a link", writer.write_record(
+        _CONF_PERSON, label=label, id="holder", properties={},
+        links=[RecordLink(verb="HOLDS", target_label=label, target_key={"id": "held"})],
+        sequence=sequence))
+    if not (present("lonely") and present("held") and present("holder")):
+        _fail(op, "the fixture's nodes are not all present after writing them")
+
+    lonely = delete("lonely")
+    held = delete("held")
+    if lonely.count != 1 or present("lonely"):
+        _fail(op, f"a node with no link must be deleted with count=1, got count={lonely.count!r}"
+                  f" and has_node says {'present' if present('lonely') else 'absent'}")
+    if held.count != 0 or not present("held"):
+        _fail(op, f"a node with an incoming link must stay, with count=0; got count="
+                  f"{held.count!r}")
+    assert_fixture_discriminates(f"{op} unlinked vs linked", lonely, held,
+                                 describe=lambda r: r.count)
+    holder = delete("holder")
+    if holder.count != 0 or not present("holder"):
+        _fail(op, f"a node with an outgoing link must stay, with count=0; got count="
+                  f"{holder.count!r}")
+    absent = delete("never-written")
+    if absent.count != 0:
+        _fail(op, f"a node that does not exist gives count=0, got {absent.count!r}")
+    _raises_value_error(op, "a blank id", lambda: writer.delete_node_if_unlinked(
+        _CONF_PERSON, label=label, id=" "))
+
+
+def check_graph_writer_delete_links_contract(
+    *,
+    writer: Any,
+    read_links: ReadLinks,
+    source_label: str = "ConformanceSource",
+    target_label: str = "ConformanceNotice",
+    sequence: str = "conformance_links",
+) -> None:
+    """Proves ``writer.delete_links`` deletes exactly the ``verb`` links between the two matched
+    ends, counts them, finds nothing on a replay, and never deletes a node. It writes the links
+    with ``write_record``, so that method must conform too."""
+    op = "graph.delete_links"
+    notices = {"n-1": "i-1", "n-2": "i-2"}
+
+    def match_src(**kw) -> NodeMatch:
+        return NodeMatch(labels=(source_label,), **kw)
+
+    tgt = NodeMatch(labels=(target_label,), equals={"ingest": "i-1"})
+    _refuses_service(op, lambda who: writer.delete_links(
+        who, verb="SUBJECT_TO", source=match_src(equals={"mpn": "a"}), target=tgt))
+
+    for sid, mpn in (("s-1", "a"), ("s-2", "b"), ("s-3", "c")):
+        links = [RecordLink(verb="SUBJECT_TO", target_label=target_label, target_key={"id": n},
+                            target_properties={"ingest": i}) for n, i in notices.items()]
+        if sid == "s-1":
+            links.append(RecordLink(verb="OTHER", target_label=target_label,
+                                    target_key={"id": "n-1"}))
+        _written(op, f"writing {sid}", writer.write_record(
+            _CONF_PERSON, label=source_label, id=sid, properties={"mpn": mpn}, links=links,
+            sequence=sequence))
+
+    def held(sid: str) -> set:
+        return {(l[0], l[2]) for l in read_links(source_label, sid)}
+
+    before = {s: held(s) for s in ("s-1", "s-2", "s-3")}
+    if before["s-1"] != {("SUBJECT_TO", "n-1"), ("SUBJECT_TO", "n-2"), ("OTHER", "n-1")}:
+        _fail(op, f"the fixture's links did not land as written: s-1 holds {before['s-1']!r}")
+
+    def delete(src: NodeMatch, verb: str = "SUBJECT_TO") -> MeshWriteResult:
+        return _written(op, f"delete_links({verb!r}, {src!r})", writer.delete_links(
+            _CONF_PERSON, verb=verb, source=src, target=tgt))
+
+    none = delete(match_src(one_of={"mpn": ()}))
+    if none.count != 0 or {s: held(s) for s in before} != before:
+        _fail(op, f"an empty one_of matches no node: expected count=0 and no change, got "
+                  f"count={none.count!r}")
+    gone = delete(match_src(one_of={"mpn": ("a", "b")}))
+    assert_fixture_discriminates(f"{op} empty one_of vs two values", none, gone,
+                                 describe=lambda r: r.count)
+    if gone.count != 2:
+        _fail(op, f"two SUBJECT_TO links run from mpn a or b to ingest i-1: expected count=2, "
+                  f"got {gone.count!r}")
+    expect = {
+        "s-1": {("SUBJECT_TO", "n-2"), ("OTHER", "n-1")},
+        "s-2": {("SUBJECT_TO", "n-2")},
+        "s-3": before["s-3"],
+    }
+    for sid, want in expect.items():
+        if held(sid) != want:
+            _fail(op, f"after the delete {sid} holds {held(sid)!r}, expected {want!r}: only the "
+                      f"verb's links between the two matched ends may go")
+    replay = delete(match_src(one_of={"mpn": ("a", "b")}))
+    if replay.count != 0:
+        _fail(op, f"a replay finds nothing left to delete: expected count=0, got "
+                  f"{replay.count!r}")
+    for lbl, nid in ((source_label, "s-1"), (target_label, "n-1")):
+        if writer.has_node(_CONF_PERSON, label=lbl, id=nid).outcome != "answered":
+            _fail(op, f"delete_links deleted the node ({lbl}, {nid}); it must never delete a node")
+    _raises_value_error(op, "a blank verb", lambda: writer.delete_links(
+        _CONF_PERSON, verb=" ", source=match_src(equals={"mpn": "a"}), target=tgt))
+    _raises_value_error(op, "a source that is not a NodeMatch", lambda: writer.delete_links(
+        _CONF_PERSON, verb="SUBJECT_TO", source={"labels": (source_label,)}, target=tgt))
+
+
+@dataclass(frozen=True)
+class ListMineFixture:
+    """What :func:`check_mesh_artifacts_list_mine_contract` needs from the implementer's store.
+
+    ``owner`` and ``other`` are two people. Under ``kind``:
+
+    - ``mine_newest_first``: every artifact produced for ``owner``, in the documented order
+      (``newest_by`` greatest first, ties by id ascending, one without ``newest_by`` last). At
+      least three, and the order must differ from id order both ways, so a sort by id shows.
+    - ``others``: the ids produced for ``other``, at least one; ``owner`` must never see them.
+    - ``equals_property``/``equals_value``/``equals_ids``: the owner's artifacts with that value;
+      ``present_property``/``present_ids``: those with that property set. Each a non-empty,
+      proper subset of ``mine_newest_first``.
+    - ``field``/``field_values``: ``field``'s value on each of the owner's artifacts that carries
+      it; at least one carries it and at least one does not.
+
+    ``owner_other_kind_id`` is an artifact produced for ``owner`` under ``other_kind``, and
+    ``empty_kind`` a kind ``owner`` has nothing under.
+    """
+
+    owner: Initiator
+    other: Initiator
+    kind: str
+    newest_by: str
+    mine_newest_first: tuple
+    others: tuple
+    equals_property: str
+    equals_value: Any
+    equals_ids: frozenset
+    present_property: str
+    present_ids: frozenset
+    field: str
+    field_values: Mapping[str, Any]
+    other_kind: str
+    owner_other_kind_id: str
+    empty_kind: str
+
+    def __post_init__(self) -> None:
+        mine = tuple(self.mine_newest_first)
+        if self.owner.kind != "person" or self.other.kind != "person":
+            raise ValueError("owner and other must both be people")
+        if self.owner.subject == self.other.subject:
+            raise ValueError("owner and other must be two different people")
+        if len(mine) < 3 or len(set(mine)) != len(mine):
+            raise ValueError("mine_newest_first needs three or more distinct ids")
+        if list(mine) in (sorted(mine), sorted(mine, reverse=True)):
+            raise ValueError("mine_newest_first is in id order, so a sort by id would pass")
+        if not self.others or set(self.others) & set(mine):
+            raise ValueError("others must be non-empty and share no id with mine_newest_first")
+        for name in ("equals_ids", "present_ids"):
+            ids = set(getattr(self, name))
+            if not ids or not ids < set(mine):
+                raise ValueError(f"{name} must be a non-empty proper subset of mine_newest_first")
+        carriers = set(self.field_values)
+        if not carriers or not carriers < set(mine):
+            raise ValueError("field_values must cover some of mine_newest_first, not all")
+        if self.owner_other_kind_id in set(mine) or self.other_kind in (self.kind,
+                                                                        self.empty_kind):
+            raise ValueError("other_kind and its id must be distinct from kind's")
+
+
+def check_mesh_artifacts_list_mine_contract(*, artifacts: Any, fixture: ListMineFixture) -> None:
+    """Proves ``artifacts.list_mine`` admits a person only, lists only the caller's own artifacts
+    of the kind, filters, orders, limits, returns exactly ``id`` and the requested fields, and
+    validates before it reads."""
+    op = "artifacts.list_mine"
+    f = fixture
+
+    def listed(who: Initiator = f.owner, **kw) -> MeshResult:
+        args = {"kind": f.kind, "newest_by": f.newest_by,
+                "limit": len(f.mine_newest_first) + len(f.others) + 5, **kw}
+        got = artifacts.list_mine(who, **args)
+        if not isinstance(got, MeshResult):
+            _fail(op, f"returned {type(got).__name__}, not MeshResult")
+        return got
+
+    def ids(result: MeshResult) -> list:
+        if result.outcome != "answered":
+            _fail(op, f"expected 'answered', got {result.outcome!r} detail={result.detail!r}")
+        return [r["id"] for r in result.rows]
+
+    service = Initiator(subject=f"{f.owner.subject}-service", kind="service")
+    delegate = Initiator(subject=f"{f.owner.subject}-delegate", kind="delegate",
+                         on_behalf_of=f.owner.subject)
+    for who, refusal in ((service, ServiceIdentityRefused), (delegate, DelegateIdentityRefused)):
+        try:
+            got = listed(who)
+        except refusal:
+            continue
+        except Exception as e:  # noqa: BLE001
+            _fail(op, f"a {who.kind} must be refused with {refusal.__name__}, got "
+                      f"{type(e).__name__}: {e}")
+        _fail(op, f"a {who.kind} was served ({got.outcome!r}); list_mine admits a person only")
+
+    mine = list(f.mine_newest_first)
+    everything = ids(listed())
+    if everything != mine:
+        _fail(op, f"the owner's list reads {everything!r}, expected {mine!r}: only the caller's "
+                  f"own artifacts of the kind, newest first")
+    theirs = ids(listed(f.other))
+    assert_fixture_discriminates(f"{op} owner vs other", everything, theirs,
+                                 describe=lambda l: sorted(l))
+    if sorted(theirs) != sorted(f.others):
+        _fail(op, f"the other person's list reads {theirs!r}, expected the ids {sorted(f.others)!r}")
+    if ids(listed(limit=2)) != mine[:2]:
+        _fail(op, f"limit=2 must give the first two, {mine[:2]!r}")
+    got = ids(listed(equals={f.equals_property: f.equals_value}))
+    if got != [i for i in mine if i in f.equals_ids]:
+        _fail(op, f"equals filtered to {got!r}, expected the owner's artifacts with "
+                  f"{f.equals_property}={f.equals_value!r} in order")
+    got = ids(listed(present=(f.present_property,)))
+    if got != [i for i in mine if i in f.present_ids]:
+        _fail(op, f"present filtered to {got!r}, expected those with {f.present_property} set")
+    rows = listed(fields=(f.field,))
+    if ids(rows) != mine:
+        _fail(op, "asking for fields must not change which artifacts are listed")
+    for row in rows.rows:
+        want = {"id": row["id"]}
+        if row["id"] in f.field_values:
+            want[f.field] = f.field_values[row["id"]]
+        if dict(row) != want:
+            _fail(op, f"a row must be id plus the requested fields it carries, absent when it "
+                      f"does not: got {dict(row)!r}, expected {want!r}")
+    if [r["id"] for r in listed().rows if set(r) != {"id"}]:
+        _fail(op, "with no fields requested a row must carry id alone")
+    if listed(kind=f.empty_kind).outcome != "empty":
+        _fail(op, "a kind the caller has nothing under must be 'empty'")
+    if f.owner_other_kind_id in everything:
+        _fail(op, f"{f.owner_other_kind_id!r} is of another kind and was listed")
+
+    for why, kw in (
+        ("limit=0", dict(limit=0)),
+        ("limit=True", dict(limit=True)),
+        ("a blank newest_by", dict(newest_by=" ")),
+        ("fields naming id", dict(fields=("id",))),
+        ("a repeated field", dict(fields=(f.field, f.field))),
+        ("a bare str fields", dict(fields=f.field)),
+        ("equals with None", dict(equals={f.equals_property: None})),
+    ):
+        _raises_value_error(op, why, lambda: listed(**kw))
