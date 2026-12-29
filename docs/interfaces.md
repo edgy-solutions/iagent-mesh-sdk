@@ -1347,13 +1347,22 @@ caller's own mappings.
 `RecordLink(verb, target_label, target_key, target_properties={}, properties={})`: the target is
 the `target_label` node whose properties equal `target_key` (`{"id": x}` names the node
 `write_node` writes at `(target_label, x)`). `target_properties` are set on the target, where
-`None` leaves the target's value, because a target is shared by many records; `properties` are
+`None` leaves the target's value, because a target is shared by many records. They may also hold
+a tuple of strings (`TargetPropertyValue`), such as the domains an actor is entitled to; `properties` are
 set on the link, where `None` clears. A link is identified by `(verb, target_label, target_key)`,
 so writing it again updates it.
 
 `NodeMatch(labels, equals={}, one_of={})`: a node carrying every label, every `equals` value, and
 for each `one_of` property one of the values listed (an empty list matches no node). It needs at
-least one property constraint, so an end can never mean every node of its labels.
+least one property constraint, so an end can never mean every node of its labels. Each label must
+match `LABEL_NAME_PATTERN`, and `delete_links` checks that again itself, because a label often comes
+from a request and a store names it in the query text.
+
+The counter moves first in both `write_record` and `update_records`, before any other write in the
+transaction, so two writes at once take it in the same order. A counter that already exists is
+continued, never restarted: a reader applies the records with a higher `watermark` than the last it
+applied, so a restart from 0 would hide every later record. How a counter is stored is the
+implementation's (invincible-agent's keeps `answer_artifact` as a `WatermarkSequence` node's `value`).
 
 | sdk-linux row | method |
 |---|---|

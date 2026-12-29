@@ -4847,6 +4847,12 @@ def _same_value(a: Any, b: Any) -> bool:
     return type(a) is type(b) and a == b
 
 
+def _same_strings(a: Any, b: Sequence[str]) -> bool:
+    """A list property reads back as a list or a tuple of the same strings, in order."""
+    return (isinstance(a, (list, tuple)) and all(type(x) is str for x in a)
+            and tuple(a) == tuple(b))
+
+
 def _cleared(node: Mapping[str, Any], name: str) -> bool:
     return name not in node or node[name] is None
 
@@ -4879,7 +4885,8 @@ def check_graph_writer_write_record_contract(
         _CONF_PERSON, label=label, id="r-1",
         properties={"status": "open", "n": 1, "ratio": 0.5, "flag": True, "gone": "x"},
         on_create={"created": "first"},
-        links=[link(target_properties={"tag": "first"}, properties={"w": 1})],
+        links=[link(target_properties={"tag": "first", "domains": ("A", "B")},
+                    properties={"w": 1})],
         sequence=sequence))
     if first.watermark != 1:
         _fail(op, f"the first write on a new sequence must carry watermark=1, got "
@@ -4898,7 +4905,7 @@ def check_graph_writer_write_record_contract(
         _CONF_PERSON, label=label, id="r-1",
         properties={"status": "closed", "n": 2, "gone": None},
         on_create={"created": "second"},
-        links=[link(target_properties={"tag": None}, properties={"w": 2})],
+        links=[link(target_properties={"tag": None, "domains": None}, properties={"w": 2})],
         sequence=sequence))
     if second.watermark != 2:
         _fail(op, f"the second write must move the sequence by exactly one, to 2, got "
@@ -4936,6 +4943,10 @@ def check_graph_writer_write_record_contract(
     if not _same_value(dict(target).get("tag"), "first"):
         _fail(op, f"a None in target_properties must leave the target's value; 'tag' reads "
                   f"{dict(target).get('tag')!r}, not 'first'")
+    if not _same_strings(dict(target).get("domains"), ("A", "B")):
+        _fail(op, f"a tuple of strings in target_properties must be set on the target as those "
+                  f"strings, and a later None must leave it; 'domains' reads "
+                  f"{dict(target).get('domains')!r}, not ['A', 'B']")
 
     for why, kw in (
         ("a blank id", dict(id=" ", properties={})),
@@ -5177,6 +5188,11 @@ def check_graph_writer_delete_links_contract(
         _CONF_PERSON, verb=" ", source=match_src(equals={"mpn": "a"}), target=tgt))
     _raises_value_error(op, "a source that is not a NodeMatch", lambda: writer.delete_links(
         _CONF_PERSON, verb="SUBJECT_TO", source={"labels": (source_label,)}, target=tgt))
+    unchecked = NodeMatch.model_construct(labels=(source_label, "x) DETACH DELETE (n"),
+                                          equals={"mpn": "a"}, one_of={})
+    _raises_value_error(op, "a NodeMatch built without validation, holding a label that is not "
+                            "a label name", lambda: writer.delete_links(
+        _CONF_PERSON, verb="SUBJECT_TO", source=unchecked, target=tgt))
 
 
 @dataclass(frozen=True)
