@@ -486,11 +486,67 @@ class TrustsTheNodeMatch(Writer):
         return MeshWriteResult.written(count=len(gone))
 
 
+class ClearsTargetOnNone(Writer):
+    """Treats a None in target_properties as a clear, as it is on a record's own properties."""
+
+    def write_record(self, initiator, *, links=(), **kw):
+        out = super().write_record(initiator, links=links, **kw)
+        for l in links:
+            t = self.s._target(l.target_label, l.target_key)
+            for k, v in l.target_properties.items():
+                if v is None:
+                    self.s.nodes[t].pop(k, None)
+        return out
+
+
+class ClearsListTargetOnNone(Writer):
+    """Keeps a scalar target value on None but clears a list one, as a store that writes a
+    list with its own SET (and filters only the scalar map's nulls) would."""
+
+    def write_record(self, initiator, *, links=(), **kw):
+        out = super().write_record(initiator, links=links, **kw)
+        for l in links:
+            t = self.s._target(l.target_label, l.target_key)
+            node = self.s.nodes[t]
+            for k, v in l.target_properties.items():
+                if v is None and isinstance(node.get(k), tuple):
+                    del node[k]
+        return out
+
+
+class MovesOnRefusal(Writer):
+    """Takes its number first, as THE COUNTER says, but checks that each link is a RecordLink
+    only after that and does not give the number back, so one refused call moves the counter
+    by exactly one."""
+
+    def write_record(self, initiator, *, links=(), sequence, **kw):
+        if any(not isinstance(l, RecordLink) for l in links):
+            initiator.require_person_or_delegate("graph.write_record")
+            self.s._step(sequence)
+            raise ValueError("a link is not a RecordLink")
+        return super().write_record(initiator, links=links, sequence=sequence, **kw)
+
+
+class WatermarkOnNoMatch(Writer):
+    """Reports the sequence's current number when nothing matched, without moving it."""
+
+    def update_records(self, initiator, **kw):
+        out = super().update_records(initiator, **kw)
+        if out.count == 0:
+            return MeshWriteResult.written(
+                count=0, watermark=max(1, self.s.sequences.get(kw["sequence"], 0)))
+        return out
+
+
 @pytest.mark.parametrize("broken,index,expect", [
     (OnCreateEveryTime, 0, "on_create must be set only when the node is new"),
     (DropsListTargets, 0, "a tuple of strings in target_properties"),
     (TrustsTheNodeMatch, 3, "built without validation"),
+    (ClearsTargetOnNone, 0, "must leave the target's value; 'tag' reads None"),
+    (ClearsListTargetOnNone, 0, "a later None must leave it; 'domains' reads None"),
+    (MovesOnRefusal, 0, "the next write must carry 3"),
     (MovesOnNoMatch, 1, "watermark=6"),
+    (WatermarkOnNoMatch, 1, "must match nothing \\(only_if_absent\\) and carry no watermark"),
     (DeletesLinked, 2, "incoming link must stay"),
     (IgnoresTarget, 3, "expected count=2"),
 ])
