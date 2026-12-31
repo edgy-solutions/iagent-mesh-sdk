@@ -107,6 +107,46 @@ class TrustsTheVerbAndKey(Writer):
         raise ValueError("blank")
 
 
+class ThreeForAMissingTarget(Writer):
+    """rev-b's Q1: a missing target is counted as three."""
+
+    def linked_sources(self, initiator, **kw):
+        got = super().linked_sources(initiator, **kw)
+        if got.rows[0]["targets"] == 0:
+            return MeshResult.answered([{"targets": 3, "sources": ()}])
+        return got
+
+
+class SourcesForAMissingTarget(Writer):
+    """rev-b's Q1: a missing target is counted as zero, but sources are listed for it."""
+
+    def linked_sources(self, initiator, **kw):
+        got = super().linked_sources(initiator, **kw)
+        if got.rows[0]["targets"] == 0:
+            return MeshResult.answered([{"targets": 0, "sources": ("p9",)}])
+        return got
+
+
+class IgnoresOneOf(Writer):
+    """rev-b's Q2: reads every node with the target's labels, whatever `one_of` names."""
+
+    def linked_sources(self, initiator, *, target, **kw):
+        if target.one_of:
+            target = NodeMatch.model_construct(labels=target.labels, equals=dict(target.equals),
+                                               one_of={})
+        return super().linked_sources(initiator, target=target, **kw)
+
+
+class CountsTheFirstTargetOnly(Writer):
+    """rev-b's Q2: of the values `one_of` names, reads only the first."""
+
+    def linked_sources(self, initiator, *, target, **kw):
+        if target.one_of:
+            target = NodeMatch(labels=target.labels, equals={
+                **target.equals, **{k: vs[0] for k, vs in target.one_of.items()}})
+        return super().linked_sources(initiator, target=target, **kw)
+
+
 @pytest.mark.parametrize("broken, expect", [
     (CountsLinkedTargetsOnly, "notice b exists and nothing links to it"),
     (EmptyWhenNoTarget, "a target that does not exist: outcome='empty'"),
@@ -114,6 +154,11 @@ class TrustsTheVerbAndKey(Writer):
     (IgnoresTheVerb, "p4"),
     (ListsASourceOncePerLink, "sources lists a source twice"),
     (TrustsTheVerbAndKey, "a verb that is not a label name"),
+    # ADDED 2026-12-31, rev-b's Q1 and Q2 on #57
+    (ThreeForAMissingTarget, "no notice is 'none'"),
+    (SourcesForAMissingTarget, "no notice is 'none'"),
+    (IgnoresOneOf, "notices a and c"),
+    (CountsTheFirstTargetOnly, "notices a and c"),
 ])
 def test_the_linked_sources_check_fails_a_store_with_its_defect(broken, expect):
     with pytest.raises(ConformanceFailure, match=expect):
