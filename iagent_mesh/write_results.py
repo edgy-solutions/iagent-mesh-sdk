@@ -41,7 +41,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_validator
 
 __all__ = [
     "WRITE_OUTCOMES",
@@ -86,6 +86,17 @@ class MeshWriteResult(BaseModel):
     a degrade, a refusal, or a failure with no reason reaches an operator as "something happened"
     and is exactly how the read side's silent failures went unnoticed for sixty-seven days."""
 
+    count: Optional[StrictInt] = None
+    """How many records or links a ``written`` write touched, for the writes that report one
+    (``update_records``, ``delete_node_if_unlinked``, ``delete_links``). Unset on every other
+    write, and on every state but ``written``: a count from a write that did not land would be a
+    number about nothing."""
+
+    watermark: Optional[StrictInt] = None
+    """The sequence value a ``written`` write took and stored on its record, for the writes that
+    move one (``write_record``, and ``update_records`` when it touched a record). Unset otherwise,
+    and on every state but ``written``."""
+
     @field_validator("detail")
     @classmethod
     def _detail_not_blank_if_present(cls, v: Optional[str]) -> Optional[str]:
@@ -100,14 +111,26 @@ class MeshWriteResult(BaseModel):
                 f"outcome={self.outcome!r} with no detail — anything but a clean 'written' must "
                 f"say why, the same discipline MeshResult applies to its own failure states"
             )
+        if self.outcome != "written" and (self.count is not None or self.watermark is not None):
+            raise ValueError(
+                f"outcome={self.outcome!r} carries a count or a watermark; only a 'written' "
+                f"write has touched anything to count or moved a sequence"
+            )
+        if self.count is not None and self.count < 0:
+            raise ValueError(f"count={self.count} — a write cannot touch fewer than zero things")
+        if self.watermark is not None and self.watermark < 1:
+            raise ValueError(f"watermark={self.watermark} — a moved sequence is at least 1")
         return self
 
     # ── constructors, so the coherent cases are the short ones ───────────────────────────
 
     @classmethod
-    def written(cls) -> "MeshWriteResult":
-        """Landed, vector included wherever one is required. Nothing left to explain."""
-        return cls(outcome="written")
+    def written(
+        cls, *, count: Optional[int] = None, watermark: Optional[int] = None
+    ) -> "MeshWriteResult":
+        """Landed, vector included wherever one is required. Nothing left to explain. ``count``
+        and ``watermark`` are for the writes whose contract reports them."""
+        return cls(outcome="written", count=count, watermark=watermark)
 
     @classmethod
     def written_without_vector(cls, detail: str) -> "MeshWriteResult":

@@ -21,7 +21,7 @@ from iagent_mesh import (
     MeshResult,
     check_mesh_graph_classes_named_contract,
 )
-from iagent_mesh.interfaces import EdgeIdentity, EdgeIdentityFilter
+from iagent_mesh.interfaces import EdgeIdentity, EdgeIdentityFilter, NodeMatch
 from iagent_mesh.interfaces import DelegateIdentityRefused, ServiceIdentityRefused
 from iagent_mesh.write_results import MeshWriteResult
 
@@ -412,6 +412,25 @@ class _Writer:
         self._gate(initiator, "graph.edge_payloads")
         return MeshResult.empty()
 
+    # added 2026-12-28, batch 1 of sdk-linux's missing methods
+    def write_record(self, initiator, *, label, id, properties, on_create=None, links=(),
+                     sequence):
+        self._gate(initiator, "graph.write_record")
+        return MeshWriteResult.written(watermark=1)
+
+    def update_records(self, initiator, *, label, equals, set=None, append=None,
+                       only_if_absent=(), only_if_present=(), sequence):
+        self._gate(initiator, "graph.update_records")
+        return MeshWriteResult.written(count=0)
+
+    def delete_node_if_unlinked(self, initiator, *, label, id):
+        self._gate(initiator, "graph.delete_node_if_unlinked")
+        return MeshWriteResult.written(count=0)
+
+    def delete_links(self, initiator, *, verb, source, target):
+        self._gate(initiator, "graph.delete_links")
+        return MeshWriteResult.written(count=0)
+
 
 _WRITES = {
     "write_edge": lambda w, i: w.write_edge(i, identity=_ID),
@@ -421,6 +440,14 @@ _WRITES = {
     "has_node": lambda w, i: w.has_node(i, label="L", id="1"),
     "delete_node": lambda w, i: w.delete_node(i, label="L", id="1"),
     "edge_payloads": lambda w, i: w.edge_payloads(i, identity_filter=_FILTER, fields=["note"]),
+    "write_record": lambda w, i: w.write_record(i, label="L", id="1", properties={},
+                                                sequence="s"),
+    "update_records": lambda w, i: w.update_records(i, label="L", equals={"id": "1"},
+                                                    set={"a": 1}, sequence="s"),
+    "delete_node_if_unlinked": lambda w, i: w.delete_node_if_unlinked(i, label="L", id="1"),
+    "delete_links": lambda w, i: w.delete_links(
+        i, verb="V", source=NodeMatch(labels=("L",), equals={"id": "1"}),
+        target=NodeMatch(labels=("L",), equals={"id": "2"})),
 }
 
 

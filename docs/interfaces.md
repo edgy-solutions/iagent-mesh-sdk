@@ -682,10 +682,38 @@ end of this section for the first real case this landed against.
 | --- | --- |
 | `get(initiator, *, kind, id)` | One artifact of kind `kind` at `id` |
 | `list_by_kind(initiator, *, kind)` | Every artifact of kind `kind` this initiator is entitled to see |
+| `list_mine(initiator, *, kind, newest_by, limit, equals={}, present=(), fields=())` | The caller's own artifacts of kind `kind`, newest first; added 2026-12-28 |
 
 **Read-only, the same posture as the three above** — an artifact's own arrival
 is the ingest layer's concern (`iagent_mesh.ingest.ArtifactRevision`), not this
 one's; this Protocol is the read-back half that model explicitly leaves open.
+
+#### `list_mine`, joined 2026-12-28
+
+For a read of a person's own recent records (sdk-linux's row `gateway.py:10832`). A person only:
+a service raises `ServiceIdentityRefused` and a delegate `DelegateIdentityRefused`. "Own" is the
+artifacts the store holds as produced for `initiator.subject`; how it holds that is the
+implementation's business (in invincible-agent, a `PRODUCED_FOR` link to the caller's actor).
+Another person's artifacts never appear.
+
+An artifact is listed when each `equals` property has that value and each `present` name is set.
+Rows are ordered by `newest_by`, greatest first, ties by `id` ascending, an artifact without
+`newest_by` last, and at most `limit` come back. A row is `id` plus the requested `fields` the
+artifact carries; one it lacks is absent, not `None`. `ValueError`, before the store is asked,
+for a blank `kind` or `newest_by`, a `limit` that is not an `int` of 1 or more, a blank name, an
+`equals` value of `None`, a repeated field or one named `id`, or a bare `str` for `present` or
+`fields`.
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| `answered` | one or more of the caller's artifacts match | one or more, each a dict of `id` and the requested fields the artifact carries | none |
+| `empty` | the store was asked and none of the caller's artifacts match | none | none |
+| `failed` | the store was asked and raised or answered with an error | none | required |
+| `unreachable` | the store could not be asked | none | required |
+
+Conformance: `check_mesh_artifacts_list_mine_contract(artifacts=..., fixture=ListMineFixture(...))`.
+`MeshArtifacts` is `runtime_checkable`, so an implementation without `list_mine` stops passing
+`isinstance(x, MeshArtifacts)`.
 
 #### Entitlement collapses into `outcome="empty"` — on purpose, and conformance refuses to prove otherwise
 
@@ -1047,6 +1075,13 @@ worked" is the sixty-seven-day silent-BM25 defect replayed at write time.
 `detail` is required on every outcome except `written`, `written_without_vector`
 included.
 
+**`count` and `watermark`, added 2026-12-28.** Two optional ints, set only on `written` and only
+by the writes whose contract reports them: `count` is how many records or links the write touched
+(`update_records`, `delete_node_if_unlinked`, `delete_links`), `watermark` the counter value the
+write took and stored (`write_record`, and `update_records` when it matched). `count` is 0 or
+more, `watermark` 1 or more, and a `bool` is neither. Every other write leaves both unset.
+`MeshWriteResult.written(count=..., watermark=...)` builds one.
+
 ```python
 result.applied     # True for BOTH written and written_without_vector
 result.require("vectors.write")   # raises WriteNotApplied, naming outcome + detail
@@ -1070,7 +1105,7 @@ constant a reader re-derives to compare against.
 
 | Protocol | Operation(s) | Notes |
 | --- | --- | --- |
-| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `edge_payloads(initiator, *, identity_filter, fields)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)` | **Amended five times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open; `edge_payloads` joined 2026-12-22. |
+| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `edge_payloads(initiator, *, identity_filter, fields)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)`; `write_record(initiator, *, label, id, properties, on_create={}, links=(), sequence)`; `update_records(initiator, *, label, equals, set={}, append={}, only_if_absent=(), only_if_present=(), sequence)`; `delete_node_if_unlinked(initiator, *, label, id)`; `delete_links(initiator, *, verb, source, target)` | **Amended six times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open; `edge_payloads` joined 2026-12-22; the four record writes joined 2026-12-28. |
 | `MeshVectorsWriter` | `write(initiator, *, collection, id, text, domains=(), vector_required=True)`; `write_with_payload(initiator, *, collection, id, text, payload, domains=(), vector_required=True)`; `relocate(initiator, *, collection, id, vector)`; `delete(initiator, *, collection, id)`; `has(initiator, *, collection, id)` | **Two methods on purpose for `write`/`relocate`.** `write` embeds `text` via the injected `Embedder`; `relocate` takes a precomputed vector for migration/backfill only. One method accepting either would make "supply your own vector" a normal-looking parameter on the everyday path. `write_with_payload` joined 2026-12-14: it stores a payload with the object, and each write replaces the whole object. `delete` joined 2026-09-30; `has` joined 2026-10-07, opening v0.9.9 scope, giving this Protocol write/has/delete parity with `MeshGraphWriter`'s trio **in shape**, not in name — see `MeshVectorsWriter`'s own docstring for why it keeps `has` rather than adopting `has_node`'s `_node` suffix: it has no node/edge distinction on the same class to disambiguate against. |
 | `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)`; `append(initiator, *, graph, iri, triples)`; `replace_properties(initiator, *, graph, iri, predicates, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. `append` and `replace_properties` joined 2026-12-18. |
 | `MeshCatalogueWriter` | `write_tool(initiator, *, urn, description="", properties={})` | Joined 2026-12-22. Upsert by URN; a second write **replaces** the description and the whole property map, never merges. Person or delegate only. |
@@ -1188,6 +1223,72 @@ edge carries, as stored. A requested field the edge lacks is absent, not `None`.
 
 Conformance: `check_graph_writer_edge_payloads_contract`. An implementation without the method
 stops passing `isinstance(x, MeshGraphWriter)`.
+
+#### Record writes, joined 2026-12-28
+
+Four methods from sdk-linux's table of raw writes with no SDK method (batch 1). Each admits a
+person or a delegate and refuses a service with `ServiceIdentityRefused`. Each raises
+`ValueError` before the store is asked when an argument is malformed; the docstrings list the
+cases. A record value (`RecordValue`) is a `str`, `bool`, `int`, `float` or `None`, never coerced.
+`id` and `watermark` (`RECORD_RESERVED_PROPERTIES`) are set by the write itself and refused in a
+caller's own mappings.
+
+- `write_record(initiator, *, label, id, properties, on_create={}, links=(), sequence)`, in one
+  transaction: upserts the node at `(label, id)` as `write_node` does and sets `properties`
+  (`None` clears); sets `on_create` only when the node is new; merges each `RecordLink` from the
+  record outward, creating its target if absent; moves the counter `sequence` up by one and
+  stores the new value as the record's `watermark`. Returns `written(watermark=w)`. On `failed`
+  or `unreachable` nothing of the call is kept.
+- `update_records(initiator, *, label, equals, set={}, append={}, only_if_absent=(),
+  only_if_present=(), sequence)`, in one transaction: every `label` record whose properties equal
+  `equals`, with each `only_if_absent` name unset and each `only_if_present` name set, gets `set`
+  and has each `append` string added to that list property. When one or more matched, the counter
+  moves once and that one value is stored on each. Returns `written(count=n, watermark=w)`, with
+  `w` only when `n` is 1 or more; `n` of 0 moves nothing. `equals` may not be empty.
+- `delete_node_if_unlinked(initiator, *, label, id)`: deletes the node only if no link touches it,
+  in either direction. `written(count=1)` when deleted; `written(count=0)` when absent or still
+  linked, which `has_node` tells apart.
+- `delete_links(initiator, *, verb, source, target)`: deletes every `verb` link from a node
+  matching `source` to one matching `target`, and never a node. Returns `written(count=n)`; `n`
+  of 0 is a replay with nothing left to do.
+
+`RecordLink(verb, target_label, target_key, target_properties={}, properties={})`: the target is
+the `target_label` node whose properties equal `target_key` (`{"id": x}` names the node
+`write_node` writes at `(target_label, x)`). `target_properties` are set on the target, where
+`None` leaves the target's value, because a target is shared by many records. They may also hold
+a tuple of strings (`TargetPropertyValue`), such as the domains an actor is entitled to; `properties` are
+set on the link, where `None` clears. A link is identified by `(verb, target_label, target_key)`,
+so writing it again updates it.
+
+`NodeMatch(labels, equals={}, one_of={})`: a node carrying every label, every `equals` value, and
+for each `one_of` property one of the values listed (an empty list matches no node). It needs at
+least one property constraint, so an end can never mean every node of its labels. Each label must
+match `LABEL_NAME_PATTERN`, and `delete_links` checks that again itself, because a label often comes
+from a request and a store names it in the query text.
+
+The counter moves first in both `write_record` and `update_records`, before any other write in the
+transaction, so two writes at once take it in the same order. A counter that already exists is
+continued, never restarted: a reader applies the records with a higher `watermark` than the last it
+applied, so a restart from 0 would hide every later record. How a counter is stored is the
+implementation's (invincible-agent's keeps `answer_artifact` as a `WatermarkSequence` node's `value`).
+
+| sdk-linux row | method |
+|---|---|
+| `answer_artifact_writer.py:455` | `write_record` |
+| `answer_artifact_writer.py:868`, `gateway.py:20345` | `update_records` |
+| `promotion_stores.py:470` | `delete_node_if_unlinked` |
+| `promotion_stores.py:498` | `delete_links` |
+
+The stamp at `gateway.py:20345` is service-only today, so it cannot use `update_records` until
+its caller calls as a delegate.
+
+Conformance: `check_graph_writer_write_record_contract`, `check_graph_writer_update_records_contract`,
+`check_graph_writer_delete_node_if_unlinked_contract`, `check_graph_writer_delete_links_contract`.
+Each takes the writer and writes its own records; the first two also take `read_node(label, id)`,
+and the first and last `read_links(label, id)`, read-backs on the implementer's store. No check
+can make a write fail half-way in a store-neutral way, so the one-transaction promise is proved by
+each implementation's own tests. An implementation without the four methods stops passing
+`isinstance(x, MeshGraphWriter)`.
 
 #### Worked examples, the store actually in production (surveyed 2026-10-07)
 
