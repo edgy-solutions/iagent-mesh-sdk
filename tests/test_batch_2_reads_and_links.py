@@ -242,10 +242,29 @@ class RaisesPastItsLimit(Graph):
         raise TimeoutError("the read took too long")
 
 
+class EmptyPastItsLimit(Graph):
+    """Past its time limit it answers empty, as if the store had been asked, and does not raise."""
+
+    def _past_limit(self) -> MeshResult:
+        return MeshResult.empty()
+
+
+class UnlinkedTouchingHasNoLabels(Graph):
+    """For a touching label no link touches, it answers with no label sets as well as no links."""
+
+    def shape(self, initiator, *, within, touching=None):
+        got = super().shape(initiator, within=within, touching=touching)
+        if touching is not None and got.outcome == "answered" and not got.rows[0]["links"]:
+            return MeshResult.answered([{"labels": (), "links": ()}])
+        return got
+
+
 @pytest.mark.parametrize("broken, expect", [
     (ShowsLinksLeavingWithin, "answered labels=.*links="),
     (UnlinkedTouchingIsEmpty, "a label no link touches: outcome='empty'"),
     (RaisesPastItsLimit, "past its time limit it raised TimeoutError"),
+    (EmptyPastItsLimit, "past its time limit: outcome='empty'"),
+    (UnlinkedTouchingHasNoLabels, "which no link touches, answered labels=\\(\\) links=\\(\\)"),
     (IgnoresTouching, "does not discriminate"),
     (AdmitsAService, "answered a service"),
     (LabelsOfIgnoresWithin, "a uri outside within"),
