@@ -42,6 +42,19 @@ def _non_blank(v: str) -> str:
     return v
 
 
+def _names(what: str, names: Sequence[str]) -> list[str]:
+    """A filter's names as a list, refusing a bare str, a blank name and a repeated one."""
+    if isinstance(names, str):
+        raise ValueError(f"{what} is a bare str, not a sequence of names")
+    out = list(names)
+    for n in out:
+        if not isinstance(n, str) or not n.strip():
+            raise ValueError(f"{what} holds a blank or non-str name: {n!r}")
+    if len(set(out)) != len(out):
+        raise ValueError(f"{what} names one twice: {out!r}")
+    return out
+
+
 class _Row(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -141,7 +154,9 @@ class MeshCatalogueRemoteClient:
     On top of the type: an ``answered`` result whose ``mode`` is not in
     :attr:`MeshCatalogue.MODES` is ``failed`` (the server broke the contract); ``lineage_edges``
     naming a URN that was not sent is ``failed`` (the client enforces the reveal rule); ``search``
-    returning more rows than ``limit`` is ``failed``.
+    returning more rows than ``limit``, or an asset whose ``type`` is not one of ``types`` when
+    types were given, is ``failed``. ``search`` refuses a bad ``platforms`` or ``types`` with
+    ``ValueError`` before anything is sent.
     """
 
     MODES = MeshCatalogue.MODES
@@ -219,18 +234,34 @@ class MeshCatalogueRemoteClient:
             {"urn": urn, "platforms": list(platforms)},
         )
 
-    def search(self, initiator: Initiator, text: str, *, limit: int = 10) -> MeshResult:
+    def search(
+        self,
+        initiator: Initiator,
+        text: str,
+        *,
+        limit: int = 10,
+        platforms: Sequence[str] = (),
+        types: Sequence[str] = (),
+    ) -> MeshResult:
         initiator.require_person("MeshCatalogue.search")
         if not 1 <= limit <= 100:
             raise ValueError(f"limit must be from 1 to 100, got {limit}")
+        on = _names("platforms", platforms)
+        of = _names("types", types)
+        wanted = {t.casefold() for t in of}
 
-        def within_limit(result: MeshResult) -> Optional[str]:
+        def as_asked(result: MeshResult) -> Optional[str]:
             if len(result.rows) > limit:
                 return f"returned {len(result.rows)} rows for limit={limit}"
+            if wanted:
+                for row in result.rows:
+                    if row.type.casefold() not in wanted:
+                        return f"returned an asset of type {row.type!r}, not one of {of!r}"
             return None
 
         return self._call(
-            "search", initiator, CatalogueAsset, {"text": text, "limit": limit}, within_limit
+            "search", initiator, CatalogueAsset,
+            {"text": text, "limit": limit, "platforms": on, "types": of}, as_asked,
         )
 
     def tools_for(self, initiator: Initiator, class_uri: str) -> MeshResult:

@@ -26,6 +26,10 @@ version field — it stays at the value it forked from until a release ceremony 
 - `MeshOntology.construct_where(initiator, *, graphs, of_type=(), with_predicate=())` answers, as typed Turtle, every triple whose subject has one of the types or predicates in the same graph, and `MeshOntology.holds_triples(initiator, *, graphs)` says whether any graph holds a triple. Both admit a person or a service and refuse a delegate. `MeshOntology.store_answers()` is its liveness read, with the same two outcomes as `MeshGraph.store_answers`.
 - Conformance: `check_graph_writer_merge_links_contract`, `check_graph_shape_contract` with a `ShapeFixture`, `check_ontology_construct_where_contract`, `check_ontology_holds_triples_contract`, and `check_store_answers_contract`, which serves any protocol's `store_answers`.
 - `MeshGraph`, `MeshOntology` and `MeshGraphWriter` are `runtime_checkable`, so an implementation without the batch 2 methods stops passing `isinstance` too.
+- Batch 3: one `MeshGraphWriter` read and two filters on `MeshCatalogue.search`.
+- `MeshGraphWriter.linked_sources(initiator, *, verb, source_labels, source_key, target)` answers one row, `{"targets": n, "sources": keys}`: the count of nodes matching `target`, linked or not, and the distinct `source_key` values of the sources carrying `source_labels` that have a `verb` link to one of them. `targets=0` is `answered`, so "no such notice" and "a notice with no parts" read apart. It admits a person or a delegate, withholds nothing, and checks `verb`, `source_key` and every label against `LABEL_NAME_PATTERN` itself. An implementation without it stops passing `isinstance(x, MeshGraphWriter)`.
+- `MeshCatalogue.search` takes `platforms=()` and `types=()`. Types are compared without case; a type the catalogue does not know is `failed` with the catalogue's message, never `empty`. `MeshCatalogueRemoteClient` sends both and fails an answer holding an asset of a type it did not ask for.
+- Conformance: `check_graph_writer_linked_sources_contract` and `check_mesh_catalogue_search_filters_contract`.
 
 ## 0.9.37 — released 2026-12-25
 

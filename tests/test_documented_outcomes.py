@@ -85,6 +85,8 @@ def _build(row: dict) -> MeshResult:
         rows = (0,)
     elif row["rows"].startswith("exactly one row of ``labels`` and ``links``"):
         rows = ({"labels": (), "links": ()},)
+    elif row["rows"].startswith("exactly one row of ``targets`` and ``sources``"):
+        rows = ({"targets": 0, "sources": ()},)
     else:
         pytest.fail(f"the rows cell says something this test cannot build: {row}")
 
@@ -161,6 +163,8 @@ def test_the_reads_were_found():
         "MeshGraph.shape", "MeshGraph.labels_of",
         "MeshOntology.construct_where", "MeshOntology.holds_triples",
         "MeshOntology.store_answers",
+        # ADDED 2026-12-31, batch 3
+        "MeshGraphWriter.linked_sources",
     }
 
 
@@ -181,7 +185,7 @@ def test_the_doc_and_the_docstrings_promise_the_same_outcomes():
         return [(r["outcome"].strip("`"), r["when"], r["rows"] == "none", r["detail"]) for r in rows]
 
     doc = [shape(t) for t in _tables(_DOC.read_text(encoding="utf-8"))]
-    assert len(doc) == 25
+    assert len(doc) == 26
     for name, rows in TABLED.items():
         assert shape(rows) in doc, f"{name}: docs/interfaces.md does not carry this table"
 

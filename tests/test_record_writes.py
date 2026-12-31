@@ -275,6 +275,27 @@ class Writer:
             self.s._set(self.s.links.setdefault((src, verb, t), {}), props)
         return MeshWriteResult.written(count=len(targets))
 
+    # ── batch 3 ──
+    def linked_sources(self, initiator, *, verb, source_labels, source_key, target):
+        initiator.require_person_or_delegate("graph.linked_sources")
+        _blank(verb, source_key)
+        labels = _names("source_labels", source_labels)
+        if not labels or len(set(labels)) != len(labels):
+            raise ValueError("source_labels must name at least one label, each once")
+        if not isinstance(target, NodeMatch):
+            raise ValueError("target must be a NodeMatch")
+        if not all(re.fullmatch(LABEL_NAME_PATTERN, n)
+                   for n in (verb, source_key, *labels, *target.labels)):
+            raise ValueError("a name does not match LABEL_NAME_PATTERN")
+        targets = {k for k in self.s.nodes if self.s._matches(k, target)}
+        keys = []
+        for s, v, t in self.s.links:
+            if (v == verb and t in targets and set(labels) <= self.s.labels[s]
+                    and source_key in self.s.nodes[s]
+                    and self.s.nodes[s][source_key] not in keys):
+                keys.append(self.s.nodes[s][source_key])
+        return MeshResult.answered([{"targets": len(targets), "sources": tuple(keys)}])
+
     def delete_links(self, initiator, *, verb, source, target):
         initiator.require_person_or_delegate("graph.delete_links")
         _blank(verb)
