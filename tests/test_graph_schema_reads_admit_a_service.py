@@ -161,6 +161,15 @@ class _SchemaGraph:
         self._person_gate(initiator, "class_edges")
         return MeshResult.empty()
 
+    # ADDED 2026-12-28 with batch 2: two person-only reads of the live graph's shape.
+    def shape(self, initiator, *, within, touching=None):
+        self._person_gate(initiator, "shape")
+        return MeshResult.empty()
+
+    def labels_of(self, initiator, *, within, uri):
+        self._person_gate(initiator, "labels_of")
+        return MeshResult.empty()
+
     def store_answers(self):
         return MeshResult.answered([{"ok": True}])
 
@@ -185,11 +194,13 @@ def _all_ops(g):
         ("verbs_for", lambda i: g.verbs_for(i, CLS_C, max_hops=3)),
         ("is_safety_critical", lambda i: g.is_safety_critical(i, mpn="m", domain="hardware")),
         ("class_edges", lambda i: g.class_edges(i, [CLS_C], ancestors_of=CLS_C)),
+        ("shape", lambda i: g.shape(i, within="Dom")),
+        ("labels_of", lambda i: g.labels_of(i, within="Dom", uri=INST_A)),
     ]
 
 
 PERSON_ONLY = ("data_assets_for", "edge", "path", "operable_subjects", "verbs_for",
-               "is_safety_critical", "class_edges")
+               "is_safety_critical", "class_edges", "shape", "labels_of")
 
 
 def _run_offline(g, **kw):
@@ -222,7 +233,7 @@ def test_the_fake_passes_offline_with_the_schema_reads_admitted():
 def test_the_fake_passes_offline_over_the_person_only_reads_with_no_service_admitted():
     g = _SchemaGraph()
     ops = [(n, c) for n, c in _all_ops(g) if n in PERSON_ONLY]
-    assert len(ops) == 7
+    assert len(ops) == 9  # 7, then shape and labels_of joined 2026-12-28
     check_offline(g, operations=ops)
 
 

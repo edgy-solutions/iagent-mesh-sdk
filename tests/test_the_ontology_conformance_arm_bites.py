@@ -64,6 +64,19 @@ class _Ontology:
         body = " ;\n    ".join(self._store[subject])
         return MeshResult.answered([f"{subject}\n    {body} ."])
 
+    # ADDED 2026-12-28 with batch 2: the protocol's three new reads, so the fake stays a
+    # MeshOntology. This file's arm does not exercise them; test_batch_2_reads_and_links does.
+    def construct_where(self, initiator, *, graphs, of_type=(), with_predicate=()) -> MeshResult:
+        initiator.require_person_or_service("construct_where")
+        return MeshResult.empty()
+
+    def holds_triples(self, initiator, *, graphs) -> MeshResult:
+        initiator.require_person_or_service("holds_triples")
+        return MeshResult.empty()
+
+    def store_answers(self) -> MeshResult:
+        return MeshResult.answered([{"answers": True}])
+
 
 def _run(impl, *, typed_terms=TYPED) -> None:
     check_ontology_contract(

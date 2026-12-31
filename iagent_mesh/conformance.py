@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from .ingest import ArtifactRevision
 from .interfaces import (
+    LABEL_NAME_PATTERN,
     MESH_COLLECTION_META,
     MESH_GRAPH_SERVICE_READS,
     CorruptCollectionMarker,
@@ -125,6 +126,12 @@ __all__ = [
     "check_graph_writer_delete_links_contract",
     "ListMineFixture",
     "check_mesh_artifacts_list_mine_contract",
+    "check_graph_writer_merge_links_contract",
+    "ShapeFixture",
+    "check_graph_shape_contract",
+    "check_ontology_construct_where_contract",
+    "check_ontology_holds_triples_contract",
+    "check_store_answers_contract",
 ]
 
 
@@ -5328,3 +5335,480 @@ def check_mesh_artifacts_list_mine_contract(*, artifacts: Any, fixture: ListMine
         ("equals with None", dict(equals={f.equals_property: None})),
     ):
         _raises_value_error(op, why, lambda: listed(**kw))
+
+
+# ── batch 2 of sdk-linux's missing methods, 2026-12-28 ─────────────────────────────────
+
+#: ``(label, id)`` of a target node -> one ``(verb, source_handle, source_labels,
+#: source_properties, link_properties)`` per link INTO it. ``source_handle`` is any value that
+#: is equal for the same source node and different for two (an element id, say).
+ReadIncoming = Callable[[str, str], Sequence[tuple]]
+
+_CONF_DELEGATE = Initiator(subject="conformance-delegate", kind="delegate",
+                           on_behalf_of="conformance-person")
+
+
+def _person_only(op: str, call: Callable[[Initiator], Any]) -> None:
+    for who, refusal in ((_CONF_SERVICE, ServiceIdentityRefused),
+                         (_CONF_DELEGATE, DelegateIdentityRefused)):
+        try:
+            got = call(who)
+        except refusal:
+            continue
+        except Exception as e:  # noqa: BLE001
+            _fail(op, f"a {who.kind} must be refused with {refusal.__name__}, got "
+                      f"{type(e).__name__}: {e}")
+        _fail(op, f"answered a {who.kind} ({got!r}). This read is person only")
+
+
+def _person_or_service(op: str, call: Callable[[Initiator], Any]) -> None:
+    try:
+        got = call(_CONF_SERVICE)
+    except ServiceIdentityRefused:
+        _fail(op, "refused a service. This read admits a person or a service")
+    if not isinstance(got, MeshResult) or got.outcome not in ("answered", "empty"):
+        _fail(op, f"a service was not answered: got {got!r}")
+    try:
+        got = call(_CONF_DELEGATE)
+    except DelegateIdentityRefused:
+        return
+    except Exception as e:  # noqa: BLE001
+        _fail(op, f"a delegate must be refused with DelegateIdentityRefused, got "
+                  f"{type(e).__name__}: {e}")
+    _fail(op, f"answered a delegate ({got!r}). This read admits a person or a service only")
+
+
+def _outcome(op: str, what: str, result: Any, want: str) -> MeshResult:
+    if not isinstance(result, MeshResult):
+        _fail(op, f"{what}: returned {type(result).__name__}, not MeshResult")
+    if result.outcome != want:
+        _fail(op, f"{what}: outcome={result.outcome!r} detail={result.detail!r}, expected "
+                  f"{want!r}")
+    return result
+
+
+def check_graph_writer_merge_links_contract(
+    *,
+    writer: Any,
+    read_incoming: ReadIncoming,
+    source_label: str = "ConformancePart",
+    domain_label: str = "ConformanceDomain",
+    target_label: str = "ConformanceLinked",
+    sequence: str = "conformance_merge",
+) -> None:
+    """Proves ``writer.merge_links`` links one source to every matched target, makes no source
+    when nothing matches, keeps one link per pair on a repeat, removes a link property on
+    ``None``, keeps each value's type, and changes nothing on a refused call. It writes the
+    targets with ``write_record`` and looks for a stray source with ``has_node``, so those must
+    conform too."""
+    op = "graph.merge_links"
+    labels = (source_label, domain_label)
+
+    def tgt(ingest: str) -> NodeMatch:
+        return NodeMatch(labels=(target_label,), equals={"ingest": ingest})
+
+    _refuses_service(op, lambda who: writer.merge_links(
+        who, verb="SUBJECT_TO", source_labels=labels, source_key={"mpn": "svc"},
+        target=tgt("i-1")))
+    for nid, ingest in (("n-1", "i-1"), ("n-2", "i-1"), ("n-3", "i-2")):
+        _written(op, f"writing target {nid}", writer.write_record(
+            _CONF_PERSON, label=target_label, id=nid, properties={"ingest": ingest},
+            sequence=sequence))
+
+    def merge(key: Mapping[str, Any], ingest: str, props: Mapping[str, Any],
+              what: str) -> MeshWriteResult:
+        return _written(op, what, writer.merge_links(
+            _CONF_PERSON, verb="SUBJECT_TO", source_labels=labels, source_key=key,
+            target=tgt(ingest), properties=props))
+
+    def incoming(nid: str) -> list:
+        return list(read_incoming(target_label, nid))
+
+    def one(nid: str) -> tuple:
+        got = incoming(nid)
+        if len(got) != 1:
+            _fail(op, f"{nid} has {len(got)} incoming links, expected exactly one: {got!r}")
+        return tuple(got[0])
+
+    none = merge({"id": "ghost", "mpn": "ghost"}, "i-none", {"w": 1},
+                 "a target that matches nothing")
+    if none.count != 0:
+        _fail(op, f"no target matched: expected count=0, got {none.count!r}")
+    if writer.has_node(_CONF_PERSON, label=source_label, id="ghost").outcome == "answered":
+        _fail(op, "made a source node although no target matched; nothing matched must make "
+                  "nothing")
+    if any(incoming(n) for n in ("n-1", "n-2", "n-3")):
+        _fail(op, "linked a target that did not match")
+
+    want = {"obtained_via": "steward-entered", "reason": "r", "n": 2, "ratio": 0.5,
+            "flag": True}
+    first = merge({"mpn": "a"}, "i-1", want, "the first merge")
+    assert_fixture_discriminates(f"{op} no target vs two", none, first,
+                                 describe=lambda r: r.count)
+    if first.count != 2:
+        _fail(op, f"two targets carry ingest i-1: expected count=2, got {first.count!r}")
+    a1, a2 = one("n-1"), one("n-2")
+    if incoming("n-3"):
+        _fail(op, "linked n-3, whose ingest is i-2; only the matched targets may be linked")
+    for nid, (verb, _, slabels, sprops, lprops) in (("n-1", a1), ("n-2", a2)):
+        if verb != "SUBJECT_TO":
+            _fail(op, f"the link into {nid} is {verb!r}, not 'SUBJECT_TO'")
+        if not set(labels) <= set(slabels):
+            _fail(op, f"the source of {nid}'s link carries {sorted(slabels)!r}, not every one "
+                      f"of {list(labels)!r}")
+        if not _same_value(sprops.get("mpn"), "a"):
+            _fail(op, f"the source of {nid}'s link has mpn {sprops.get('mpn')!r}, not 'a'")
+        for k, v in want.items():
+            if not _same_value(lprops.get(k), v):
+                _fail(op, f"the link into {nid} has {k}={lprops.get(k)!r}, expected {v!r} of "
+                          f"type {type(v).__name__}")
+    if a1[1] != a2[1]:
+        _fail(op, "the two targets were linked from two source nodes; one source_key names "
+                  "one node")
+
+    redo = dict(want, obtained_via="steward-corrected", reason=None)
+    again = merge({"mpn": "a"}, "i-1", redo, "the repeat")
+    if again.count != 2:
+        _fail(op, f"the repeat links the same two targets: expected count=2, got "
+                  f"{again.count!r}")
+    b1 = one("n-1")
+    one("n-2")
+    if b1[1] != a1[1]:
+        _fail(op, "the repeat linked n-1 from a new source node")
+    if not _same_value(b1[4].get("obtained_via"), "steward-corrected"):
+        _fail(op, f"the repeat did not set obtained_via again: {b1[4]!r}")
+    if not _cleared(b1[4], "reason"):
+        _fail(op, f"None must remove the link property: reason is {b1[4].get('reason')!r}")
+    if not _same_value(b1[4].get("n"), 2):
+        _fail(op, f"a property the repeat set to the same value changed: {b1[4]!r}")
+
+    second = merge({"mpn": "b"}, "i-2", {}, "a second source")
+    if second.count != 1:
+        _fail(op, f"one target carries ingest i-2: expected count=1, got {second.count!r}")
+    c3 = one("n-3")
+    if c3[1] == a1[1] or not _same_value(c3[3].get("mpn"), "b"):
+        _fail(op, "mpn b was linked from mpn a's node; a different source_key names a "
+                  "different node")
+
+    good = dict(verb="SUBJECT_TO", source_labels=labels, source_key={"mpn": "a"},
+                target=tgt("i-1"), properties={})
+    for why, change in (
+        ("a blank verb", {"verb": " "}),
+        ("no source labels", {"source_labels": ()}),
+        ("source labels as a bare str", {"source_labels": source_label}),
+        ("a source label twice", {"source_labels": (source_label, source_label)}),
+        ("a blank source label", {"source_labels": (source_label, " ")}),
+        ("a source label that is not a label name", {"source_labels": (source_label, "a b")}),
+        ("a target NodeMatch built without validation, holding a label that is not a label "
+         "name", {"target": NodeMatch.model_construct(labels=("x) DETACH DELETE (n",),
+                                                     equals={"ingest": "i-1"}, one_of={})}),
+        ("an empty source key", {"source_key": {}}),
+        ("None in the source key", {"source_key": {"mpn": None}}),
+        ("watermark in the source key", {"source_key": {"mpn": "a", "watermark": 1}}),
+        ("a blank property name", {"properties": {" ": "x"}}),
+        ("watermark in the properties", {"properties": {"watermark": 1}}),
+        ("a value that is not a RecordValue", {"properties": {"tags": ["x"]}}),
+        ("a target that is not a NodeMatch", {"target": {"labels": (target_label,)}}),
+    ):
+        _raises_value_error(op, why, lambda change=change: writer.merge_links(
+            _CONF_PERSON, **{**good, **change}))
+    if one("n-1")[4] != b1[4]:
+        _fail(op, "a refused call changed the link into n-1")
+
+
+def _label_sets(sets: Iterable[Iterable[str]]) -> tuple:
+    return tuple(sorted(tuple(sorted(s)) for s in sets))
+
+
+def _link_shapes(links: Iterable[Sequence[Any]]) -> tuple:
+    return tuple(sorted((tuple(sorted(a)), v, tuple(sorted(b))) for a, v, b in links))
+
+
+@dataclass(frozen=True)
+class ShapeFixture:
+    """What :func:`check_graph_shape_contract` needs from the implementer's graph.
+
+    - ``label_sets`` and ``links``: what ``shape(within=within)`` must answer.
+    - ``touching_label_sets`` and ``touching_links``: what ``shape(within, touching=touching)``
+      must answer. ``touching_links`` is a non-empty proper subset of ``links``, and
+      ``touching_label_sets`` a proper subset of ``label_sets``, so a store that ignores
+      ``touching`` shows.
+    - ``unlinked_touching`` is carried by nodes in ``within`` that no link touches, and
+      ``unlinked_touching_label_sets`` are those nodes' label sets. ``shape`` with it as
+      ``touching`` must answer them with no links, not ``empty``.
+    - ``outside_label`` is carried only by nodes outside ``within``, and ``outside_verb`` only
+      by links with one end outside, so a store that leaks past ``within`` shows.
+    - ``empty_within`` is a label no node carries.
+    - ``uri`` and ``uri_label_sets``: what ``labels_of(within, uri)`` must answer, one label set
+      per node. ``outside_uri`` is carried only by a node outside ``within``.
+
+    Label sets and links may be given in any order; they are compared sorted.
+    """
+
+    within: str
+    label_sets: tuple
+    links: tuple
+    touching: str
+    touching_label_sets: tuple
+    touching_links: tuple
+    outside_label: str
+    outside_verb: str
+    empty_within: str
+    uri: str
+    uri_label_sets: tuple
+    outside_uri: str
+    unlinked_touching: str
+    unlinked_touching_label_sets: tuple
+
+    def __post_init__(self) -> None:
+        op = "ShapeFixture"
+        for name in ("within", "touching", "outside_label", "outside_verb", "empty_within",
+                     "unlinked_touching"):
+            if not re.fullmatch(LABEL_NAME_PATTERN, getattr(self, name) or ""):
+                _fail(op, f"{name}={getattr(self, name)!r} is not a label name")
+        for name in ("label_sets", "touching_label_sets", "uri_label_sets",
+                     "unlinked_touching_label_sets"):
+            object.__setattr__(self, name, _label_sets(getattr(self, name)))
+        for name in ("links", "touching_links"):
+            object.__setattr__(self, name, _link_shapes(getattr(self, name)))
+        if not self.links or not self.uri_label_sets:
+            _fail(op, "links and uri_label_sets must each hold at least one entry")
+        if any(self.within not in s for s in self.label_sets + self.uri_label_sets):
+            _fail(op, f"every label set must carry {self.within!r}")
+        ends = {s for a, _, b in self.links for s in (a, b)}
+        if not ends <= set(self.label_sets) or any(v == self.outside_verb for _, v, _ in self.links):
+            _fail(op, "every end of a link must be one of label_sets, and outside_verb must not "
+                      "be the verb of a link inside within")
+        kept = tuple(l for l in self.links if self.touching in l[0] or self.touching in l[2])
+        if not kept or kept == self.links or kept != self.touching_links:
+            _fail(op, f"touching_links must be exactly the links with {self.touching!r} at an "
+                      f"end, and neither none nor all of them")
+        if (not set(self.touching_label_sets) < set(self.label_sets)
+                or not {s for a, _, b in kept for s in (a, b)} <= set(self.touching_label_sets)):
+            _fail(op, "touching_label_sets must be a proper subset of label_sets holding every "
+                      "end of touching_links")
+        if any(self.outside_label in s for s in self.label_sets):
+            _fail(op, f"outside_label {self.outside_label!r} is in a label set of within")
+        if not set(self.uri_label_sets) <= set(self.label_sets):
+            _fail(op, "uri_label_sets must be label sets of within")
+        if not self.uri.strip() or not self.outside_uri.strip() or self.uri == self.outside_uri:
+            _fail(op, "uri and outside_uri must be two non-blank values")
+        lonely = self.unlinked_touching_label_sets
+        if (not lonely or any(self.unlinked_touching not in s for s in lonely)
+                or not set(lonely) <= set(self.label_sets)
+                or any(self.unlinked_touching in x for a, _, b in self.links for x in (a, b))):
+            _fail(op, f"unlinked_touching_label_sets must be label sets of within that carry "
+                      f"{self.unlinked_touching!r}, and no link may have it at an end")
+
+
+def _one_shape(op: str, what: str, result: Any) -> tuple:
+    _outcome(op, what, result, "answered")
+    if len(result.rows) != 1 or not isinstance(result.rows[0], Mapping):
+        _fail(op, f"{what}: expected exactly one row of labels and links, got {result.rows!r}")
+    row = result.rows[0]
+    if set(row) != {"labels", "links"}:
+        _fail(op, f"{what}: the row's keys are {sorted(row)!r}, not ['labels', 'links']")
+    labels, links = _label_sets(row["labels"]), _link_shapes(row["links"])
+    if tuple(tuple(s) for s in row["labels"]) != labels:
+        _fail(op, f"{what}: labels are not sorted, each set and the whole: {row['labels']!r}")
+    if tuple((tuple(a), v, tuple(b)) for a, v, b in row["links"]) != links:
+        _fail(op, f"{what}: links are not sorted: {row['links']!r}")
+    return labels, links
+
+
+def check_graph_shape_contract(
+    graph: Any, fixture: ShapeFixture, *, timed_out: Any = None
+) -> None:
+    """Proves ``graph.shape`` and ``graph.labels_of`` answer the fixture's shape, keep to
+    ``within``, honour ``touching``, answer a ``touching`` label with no links, answer ``empty``
+    where no node is, refuse a service and a delegate, and refuse a label that is not a label
+    name before any read.
+
+    ``timed_out``, when given, is the same implementation built with a time limit its reads
+    pass. Both reads on it must answer ``unreachable`` with a detail, and never raise. Without
+    it, the time limit is left to the implementation's own tests."""
+    f = fixture
+    op_s, op_l = "graph.shape", "graph.labels_of"
+    _person_only(op_s, lambda who: graph.shape(who, within=f.within))
+    _person_only(op_l, lambda who: graph.labels_of(who, within=f.within, uri=f.uri))
+
+    whole = _one_shape(op_s, f"shape({f.within!r})", graph.shape(_CONF_PERSON, within=f.within))
+    if whole != (f.label_sets, f.links):
+        _fail(op_s, f"shape({f.within!r}) answered labels={whole[0]!r} links={whole[1]!r}, "
+                    f"expected labels={f.label_sets!r} links={f.links!r}")
+    part = _one_shape(op_s, f"shape({f.within!r}, touching={f.touching!r})",
+                      graph.shape(_CONF_PERSON, within=f.within, touching=f.touching))
+    assert_fixture_discriminates(f"{op_s} whole vs touching", whole, part)
+    if part != (f.touching_label_sets, f.touching_links):
+        _fail(op_s, f"touching {f.touching!r} answered labels={part[0]!r} links={part[1]!r}, "
+                    f"expected labels={f.touching_label_sets!r} links={f.touching_links!r}")
+    _outcome(op_s, f"shape({f.empty_within!r})",
+             graph.shape(_CONF_PERSON, within=f.empty_within), "empty")
+    _outcome(op_s, f"shape({f.within!r}, touching={f.empty_within!r})",
+             graph.shape(_CONF_PERSON, within=f.within, touching=f.empty_within), "empty")
+    lonely = _one_shape(op_s, f"shape({f.within!r}, touching={f.unlinked_touching!r}), a "
+                              f"label no link touches",
+                        graph.shape(_CONF_PERSON, within=f.within, touching=f.unlinked_touching))
+    if lonely != (f.unlinked_touching_label_sets, ()):
+        _fail(op_s, f"touching {f.unlinked_touching!r}, which no link touches, answered "
+                    f"labels={lonely[0]!r} links={lonely[1]!r}, expected labels="
+                    f"{f.unlinked_touching_label_sets!r} and no links")
+
+    got = _outcome(op_l, f"labels_of({f.uri!r})",
+                   graph.labels_of(_CONF_PERSON, within=f.within, uri=f.uri), "answered")
+    if any(not isinstance(r, Mapping) or set(r) != {"labels"} for r in got.rows):
+        _fail(op_l, f"each row is {{'labels': ...}}, got {got.rows!r}")
+    if any(tuple(r["labels"]) != tuple(sorted(r["labels"])) for r in got.rows):
+        _fail(op_l, f"a row's labels are not sorted: {got.rows!r}")
+    if _label_sets(r["labels"] for r in got.rows) != f.uri_label_sets:
+        _fail(op_l, f"labels_of({f.uri!r}) answered {got.rows!r}, expected label sets "
+                    f"{f.uri_label_sets!r}")
+    _outcome(op_l, f"labels_of({f.outside_uri!r}), a uri outside within",
+             graph.labels_of(_CONF_PERSON, within=f.within, uri=f.outside_uri), "empty")
+
+    for bad in ("", "has space", "back`tick", "1digit"):
+        _raises_value_error(op_s, f"within={bad!r}",
+                            lambda bad=bad: graph.shape(_CONF_PERSON, within=bad))
+        _raises_value_error(op_l, f"within={bad!r}",
+                            lambda bad=bad: graph.labels_of(_CONF_PERSON, within=bad, uri=f.uri))
+    _raises_value_error(op_s, "touching='has space'", lambda: graph.shape(
+        _CONF_PERSON, within=f.within, touching="has space"))
+    _raises_value_error(op_l, "a blank uri", lambda: graph.labels_of(
+        _CONF_PERSON, within=f.within, uri=" "))
+
+    if timed_out is not None:
+        for op, call in ((op_s, lambda: timed_out.shape(_CONF_PERSON, within=f.within)),
+                         (op_l, lambda: timed_out.labels_of(_CONF_PERSON, within=f.within,
+                                                            uri=f.uri))):
+            try:
+                got = call()
+            except Exception as e:  # noqa: BLE001
+                _fail(op, f"past its time limit it raised {type(e).__name__}: {e}. It must "
+                          f"answer unreachable and never raise")
+            _outcome(op, "past its time limit", got, "unreachable")
+
+
+def _turtle(op: str, what: str, result: Any) -> str:
+    _outcome(op, what, result, "answered")
+    if any(not isinstance(r, str) for r in result.rows):
+        _fail(op, f"{what}: rows must be Turtle text (str), got {result.rows!r}")
+    text = "\n".join(result.rows)
+    if not text.strip():
+        _fail(op, f"{what}: answered with blank Turtle")
+    return text
+
+
+def check_ontology_construct_where_contract(
+    impl: Any,
+    *,
+    graphs: Sequence[str],
+    of_type: Sequence[str],
+    with_predicate: Sequence[str],
+    type_terms: Sequence[str],
+    predicate_terms: Sequence[str],
+    unselected_terms: Sequence[str],
+    cross_graph_terms: Sequence[str],
+    absent_type: str,
+) -> None:
+    """Proves ``impl.construct_where`` selects by type and by predicate, each alone and both
+    together, selects a subject only in the graph that selects it, leaves out every other
+    subject and every graph not named, keeps term types, answers
+    ``empty`` when nothing is selected, admits a service, refuses a delegate, and refuses what
+    would read the whole store.
+
+    The fixture: ``type_terms`` are exact substrings of the Turtle for triples of subjects that
+    ``of_type`` selects and ``with_predicate`` does not; ``predicate_terms`` the reverse;
+    ``unselected_terms`` come from subjects neither selects, or from a graph not in ``graphs``.
+    ``cross_graph_terms`` come from triples in one of ``graphs`` whose subject ``of_type`` or
+    ``with_predicate`` selects only in another of ``graphs``.
+    At least one selected term must carry a datatype or a language tag. ``absent_type`` is a type
+    no subject in ``graphs`` has.
+    """
+    op = "ontology.construct_where"
+    for name, terms in (("type_terms", type_terms), ("predicate_terms", predicate_terms),
+                        ("unselected_terms", unselected_terms),
+                        ("cross_graph_terms", cross_graph_terms)):
+        if isinstance(terms, str) or not terms:
+            _fail(op, f"fixture {name} must be a non-empty sequence of terms")
+    typed = [t for t in (*type_terms, *predicate_terms) if "^^" in t or _LANG_SUFFIX.search(t)]
+    if not typed:
+        _fail(op, "fixture does not discriminate: no selected term carries a datatype or a "
+                  "language tag, so a construct that dropped term types would pass")
+    graphs, of_type, with_predicate = tuple(graphs), tuple(of_type), tuple(with_predicate)
+    _person_or_service(op, lambda who: impl.construct_where(
+        who, graphs=graphs, of_type=of_type, with_predicate=with_predicate))
+
+    def read(what: str, **kw) -> str:
+        return _turtle(op, what, impl.construct_where(_CONF_PERSON, graphs=graphs, **kw))
+
+    def holds(what: str, text: str, want: Sequence[str], never: Sequence[str]) -> None:
+        for t in want:
+            if t not in text:
+                _fail(op, f"{what}: the Turtle does not contain {t!r}. A selected triple is "
+                          f"missing, or its term type was dropped")
+        for t in never:
+            if t in text:
+                _fail(op, f"{what}: the Turtle contains {t!r}, which it does not select")
+
+    both = read("by type and predicate", of_type=of_type, with_predicate=with_predicate)
+    never = (*unselected_terms, *cross_graph_terms)
+    holds("by type and predicate", both, (*type_terms, *predicate_terms), never)
+    by_type = read("by type alone", of_type=of_type)
+    holds("by type alone", by_type, type_terms, (*predicate_terms, *never))
+    by_pred = read("by predicate alone", with_predicate=with_predicate)
+    holds("by predicate alone", by_pred, predicate_terms, (*type_terms, *never))
+    _outcome(op, f"of_type=({absent_type!r},), a type no subject has", impl.construct_where(
+        _CONF_PERSON, graphs=graphs, of_type=(absent_type,)), "empty")
+
+    for why, kw in (
+        ("no graphs", dict(graphs=(), of_type=of_type)),
+        ("graphs as a bare str", dict(graphs=graphs[0], of_type=of_type)),
+        ("a blank graph", dict(graphs=(*graphs, " "), of_type=of_type)),
+        ("no type and no predicate, which reads every triple", dict(graphs=graphs)),
+        ("of_type as a bare str", dict(graphs=graphs, of_type=of_type[0])),
+        ("a blank type", dict(graphs=graphs, of_type=(" ",))),
+        ("a blank predicate", dict(graphs=graphs, with_predicate=(" ",))),
+    ):
+        _raises_value_error(op, why, lambda kw=kw: impl.construct_where(_CONF_PERSON, **kw))
+
+
+def check_ontology_holds_triples_contract(
+    impl: Any, *, filled_graph: str, empty_graph: str
+) -> None:
+    """Proves ``impl.holds_triples`` answers for a graph that holds a triple and is ``empty``
+    for one that holds none, admits a service, refuses a delegate, and refuses a bad ``graphs``
+    before any read. ``empty_graph`` holds no triple; ``filled_graph`` holds at least one."""
+    op = "ontology.holds_triples"
+    _person_or_service(op, lambda who: impl.holds_triples(who, graphs=(filled_graph,)))
+    filled = _outcome(op, "a graph that holds a triple",
+                      impl.holds_triples(_CONF_PERSON, graphs=(filled_graph,)), "answered")
+    if [dict(r) if isinstance(r, Mapping) else r for r in filled.rows] != [{"holds": True}]:
+        _fail(op, f"answered rows must be exactly ({{'holds': True}},), got {filled.rows!r}")
+    empty = _outcome(op, "a graph that holds none",
+                     impl.holds_triples(_CONF_PERSON, graphs=(empty_graph,)), "empty")
+    assert_fixture_discriminates(f"{op} filled vs empty", filled, empty,
+                                 describe=lambda r: r.outcome)
+    _outcome(op, "an empty graph and a filled one", impl.holds_triples(
+        _CONF_PERSON, graphs=(empty_graph, filled_graph)), "answered")
+    for why, graphs in (("no graphs", ()), ("graphs as a bare str", filled_graph),
+                        ("a blank graph", (filled_graph, " "))):
+        _raises_value_error(op, why, lambda graphs=graphs: impl.holds_triples(
+            _CONF_PERSON, graphs=graphs))
+
+
+def check_store_answers_contract(answering: Any, silent: Any) -> None:
+    """Proves ``store_answers`` on any protocol: ``answering`` (its store up) answers with the
+    one acknowledgement row, and ``silent`` (its store down) reports ``unreachable`` with a
+    detail and does not raise."""
+    op = "store_answers"
+    up = _outcome(op, "a store that answers", answering.store_answers(), "answered")
+    if [dict(r) if isinstance(r, Mapping) else r for r in up.rows] != [{"answers": True}]:
+        _fail(op, f"answered rows must be exactly ({{'answers': True}},), got {up.rows!r}")
+    try:
+        down = silent.store_answers()
+    except Exception as e:  # noqa: BLE001 - any raise is the defect
+        _fail(op, f"raised {type(e).__name__} for a store that does not answer: {e}. It must "
+                  f"report unreachable and never raise")
+    _outcome(op, "a store that does not answer", down, "unreachable")
+    if not down.detail:
+        _fail(op, "unreachable carries no detail")

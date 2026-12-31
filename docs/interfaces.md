@@ -278,6 +278,8 @@ would mint a surface whose only caller does not exist.
 | `labels_for(initiator, uris)` † | Labels of `OntologyClass` nodes, rows `{"uri", "label"}`; a non-class URI or an unlabelled class yields no row; empty `uris` is a `ValueError`. Added 2026-12-18 |
 | `class_edges(initiator, uris, *, ancestors_of=None, max_hops=8)` | The class map's nodes and edges in one read. **Person only**, not a service read. Rows tagged `kind`: `node` and `edge`; see the subsection below |
 | `classes_named(initiator, names)` † | Does a class exist by this exact URI or anchored CURIE suffix? Rows `{"name", "uris"}`, one per distinct name; `uris: []` means none. Classes only; an unlabelled class matches. Empty `names` is a `ValueError`. Added 2026-12-22, see below |
+| `shape(initiator, *, within, touching=None)` | The label sets and links the live graph holds inside the label `within`. **Person only.** One row, `{"labels", "links"}`; see below. Added 2026-12-28 |
+| `labels_of(initiator, *, within, uri)` | The label sets of the nodes in `within` whose `uri` property is `uri`, one row `{"labels"}` per node. **Person only.** Added 2026-12-28 |
 | `is_safety_critical(initiator, *, mpn, domain)` | Is this part number safety-critical in this domain? Added 0.9.13, TYPE-ONLY — no implementation, no producer wired |
 | `store_answers()` | Does the store itself answer right now? No `initiator` — a liveness probe of the infrastructure, not a read on anyone's behalf. `answered` with one acknowledgement row, or `unreachable`. Added 0.9.30, corrected 0.9.31 |
 | `close()` | Best-effort shutdown of whatever connection this instance holds. No `initiator`, returns `None` — a lifecycle action, not a read. Added 0.9.30 |
@@ -368,6 +370,50 @@ It refuses rather than degrading, as `ancestors` does:
 | `failed` | the read was asked and raised | none | required |
 | `unreachable` | the store did not answer | none | required |
 
+#### `shape` and `labels_of` — the live graph's picture, joined 2026-12-28
+
+Batch 2 of sdk-linux's missing methods. They replace the graph expert's raw schema reads
+(`neo4j_expert/graph_schema.py`), which build the prompt's picture of the graph. Both are person
+only (`require_person("graph.shape")`, `require_person("graph.labels_of")`) and neither is in
+`MESH_GRAPH_SERVICE_READS`.
+
+`shape` without `touching` answers one row. `labels` is the sorted tuple of the distinct label sets
+of the nodes that carry `within`, each set a sorted tuple. `links` is the sorted tuple of the
+distinct `(from_labels, verb, to_labels)` of the links whose two ends both carry `within`; a link
+with one end outside is not shown. With `touching`, only the links with `touching` in the label set
+at either end are kept, and `labels` is the label sets at the ends of those links together with
+those of every node in `within` that carries `touching`: a `touching` label that no link touches
+answers `answered` with its nodes' label sets and no links, and `empty` only when no node carries it.
+Labels come as the store holds them,
+`within` included; dropping the domain label or an import label is the caller's rule. A `within`
+or `touching` that does not match `LABEL_NAME_PATTERN` is a `ValueError` before any read.
+
+Both keep a time limit in seconds, set when the implementation is built (the reads they replace stop
+at 30). A read that passes it answers `unreachable` with a detail and never raises, so the caller
+goes on without a picture of the graph instead of hanging.
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | a node carries within (and touching, if given) | exactly one row of ``labels`` and ``links`` | none |
+| `empty` | no node carries within (and touching, if given) | none | none |
+| `failed` | the store was asked and raised | none | required |
+| `unreachable` | the store could not be asked, or the time limit passed | none | required |
+
+`labels_of` reads the labels of the question's resolved subject. A blank `uri` is a `ValueError`,
+as is a `within` that does not match `LABEL_NAME_PATTERN`.
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | one or more nodes in within carry that uri | one or more, each `{"labels": <sorted tuple>}`, one per node | none |
+| `empty` | the store was asked and no node in within carries that uri | none | none |
+| `failed` | the store was asked and raised | none | required |
+| `unreachable` | the store could not be asked, or the time limit passed | none | required |
+
+Conformance: `check_graph_shape_contract(graph, ShapeFixture(...), timed_out=None)` proves both;
+`timed_out`, when given, is the implementation built with a limit its reads pass. `MeshGraph` is
+`runtime_checkable`, so an implementation without them stops passing `isinstance(x, MeshGraph)`.
+`MeshGraphRemoteClient` posts them as the ops `shape` and `labels_of`.
+
 #### Worked examples (surveyed 2026-10-07): none exist yet — stated honestly rather than omitted
 
 Every one of the nine methods that existed before 2026-12-18 is implemented, by one class: `Neo4jGraph`
@@ -397,6 +443,9 @@ limit of the survey, not as proof no such caller exists anywhere.
 | --- | --- |
 | `ask(initiator, *, iri, graph=None)` | Does this IRI (optionally within this graph) resolve? |
 | `construct(initiator, *, subject, graph=None)` | A typed subgraph as Turtle, **term types intact** |
+| `construct_where(initiator, *, graphs, of_type=(), with_predicate=())` | Every triple in `graphs` whose subject has a type in `of_type` or a predicate in `with_predicate`, as Turtle. **Person or service.** Added 2026-12-28 |
+| `holds_triples(initiator, *, graphs)` | Does any of `graphs` hold any triple? **Person or service.** Added 2026-12-28 |
+| `store_answers()` | Does the RDF store itself answer right now? No `initiator`. Added 2026-12-28 |
 
 `ask` is a boolean question that still returns `MeshResult`: `empty` means *asked,
 and it does not exist*, which is not *could not ask*. Collapsing those is how a
@@ -434,6 +483,49 @@ types — a typed read has to be a CONSTRUCT and a parse, not a SELECT and a gue
 > 2026-09-27: see [§4a](#4a-the-write-half) below. `MeshOntology` itself is
 > **unchanged and stays pure** — the write half is a sibling class, never a new
 > method here.
+
+#### Three reads, joined 2026-12-28
+
+Batch 2 of sdk-linux's missing methods. None writes, so `MeshOntology` stays a read Protocol.
+
+`construct_where` replaces the rule-set CONSTRUCT behind the ontology service's `/policy_rules`:
+`construct` takes one subject, but a rule set is every subject of a kind. It admits a person or a
+service (`require_person_or_service("ontology.construct_where")`) and refuses a delegate, because a
+rule set is policy that belongs to no person and the route's one consumer is a service. `graphs` are
+full graph IRIs, as `graph` is on `ask`; the caller turns a domain into its graphs. A subject is
+selected in the same graph as its triples: a type in graph A brings back its triples in A only.
+`ValueError` before any read: `graphs` empty, `of_type` and `with_predicate` both empty, any of the
+three a bare `str`, or a blank IRI. Rows are Turtle text with term types intact, as for `construct`.
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | one or more triples are selected | one or more, Turtle text | none |
+| `empty` | the store was asked and no triple is selected | none | none |
+| `failed` | the store was asked and raised | none | required |
+| `unreachable` | the store could not be asked | none | required |
+
+`holds_triples` serves the same route: it tells a graph that is missing or empty from one that holds
+no rules of the kind asked for. Same caller rule, same `graphs`, same `ValueError` cases.
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | one or more of graphs holds a triple | exactly one acknowledgement row, `{"holds": True}` | none |
+| `empty` | the store was asked and none of graphs holds a triple | none | none |
+| `failed` | the store was asked and raised | none | required |
+| `unreachable` | the store could not be asked | none | required |
+
+`store_answers` is the liveness read the 2026-12-11 request asked of every protocol, and it replaces
+the ontology service's start-up `ASK {}`. It asks the store itself: a client with a local fallback
+store must not answer it from the fallback, or it says yes every time and can never fail. It never
+raises.
+
+| outcome | when | rows | detail |
+| --- | --- | --- | --- |
+| `answered` | the store responded | exactly one acknowledgement row, `{"answers": True}` | none |
+| `unreachable` | it did not, for any reason | none | required |
+
+Conformance: `check_ontology_construct_where_contract`, `check_ontology_holds_triples_contract`, and
+`check_store_answers_contract(answering, silent)`, which serves any protocol's `store_answers`.
 
 #### Worked example, the one store actually in production (surveyed 2026-10-07)
 
@@ -1105,7 +1197,7 @@ constant a reader re-derives to compare against.
 
 | Protocol | Operation(s) | Notes |
 | --- | --- | --- |
-| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `edge_payloads(initiator, *, identity_filter, fields)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)`; `write_record(initiator, *, label, id, properties, on_create={}, links=(), sequence)`; `update_records(initiator, *, label, equals, set={}, append={}, only_if_absent=(), only_if_present=(), sequence)`; `delete_node_if_unlinked(initiator, *, label, id)`; `delete_links(initiator, *, verb, source, target)` | **Amended six times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open; `edge_payloads` joined 2026-12-22; the four record writes joined 2026-12-28. |
+| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `edge_payloads(initiator, *, identity_filter, fields)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)`; `write_record(initiator, *, label, id, properties, on_create={}, links=(), sequence)`; `update_records(initiator, *, label, equals, set={}, append={}, only_if_absent=(), only_if_present=(), sequence)`; `delete_node_if_unlinked(initiator, *, label, id)`; `delete_links(initiator, *, verb, source, target)`; `merge_links(initiator, *, verb, source_labels, source_key, target, properties={})` | **Amended seven times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open; `edge_payloads` joined 2026-12-22; the four record writes joined 2026-12-28; `merge_links` joined the same day, in batch 2. |
 | `MeshVectorsWriter` | `write(initiator, *, collection, id, text, domains=(), vector_required=True)`; `write_with_payload(initiator, *, collection, id, text, payload, domains=(), vector_required=True)`; `relocate(initiator, *, collection, id, vector)`; `delete(initiator, *, collection, id)`; `has(initiator, *, collection, id)` | **Two methods on purpose for `write`/`relocate`.** `write` embeds `text` via the injected `Embedder`; `relocate` takes a precomputed vector for migration/backfill only. One method accepting either would make "supply your own vector" a normal-looking parameter on the everyday path. `write_with_payload` joined 2026-12-14: it stores a payload with the object, and each write replaces the whole object. `delete` joined 2026-09-30; `has` joined 2026-10-07, opening v0.9.9 scope, giving this Protocol write/has/delete parity with `MeshGraphWriter`'s trio **in shape**, not in name — see `MeshVectorsWriter`'s own docstring for why it keeps `has` rather than adopting `has_node`'s `_node` suffix: it has no node/edge distinction on the same class to disambiguate against. |
 | `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)`; `append(initiator, *, graph, iri, triples)`; `replace_properties(initiator, *, graph, iri, predicates, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. `append` and `replace_properties` joined 2026-12-18. |
 | `MeshCatalogueWriter` | `write_tool(initiator, *, urn, description="", properties={})` | Joined 2026-12-22. Upsert by URN; a second write **replaces** the description and the whole property map, never merges. Person or delegate only. |
@@ -1289,6 +1381,27 @@ and the first and last `read_links(label, id)`, read-backs on the implementer's 
 can make a write fail half-way in a store-neutral way, so the one-transaction promise is proved by
 each implementation's own tests. An implementation without the four methods stops passing
 `isinstance(x, MeshGraphWriter)`.
+
+#### `merge_links`, joined 2026-12-28
+
+Batch 2, for a steward's part corrections (`promotion_stores.py`), which link a part to the
+notices of one ingest. `merge_links(initiator, *, verb, source_labels, source_key, target,
+properties={})`: for every node matching `target` (a `NodeMatch`), merge one `verb` link to it from
+the node that carries every one of `source_labels` and the `source_key` values, making that node if
+none exists, and set `properties` on each link. A person or a delegate; a service raises
+`ServiceIdentityRefused`.
+
+- When no node matches `target`, the count is 0 and no source node is made.
+- One link per pair: a repeated call sets the link's properties again and never adds a second.
+- A `None` property value removes it from the link; every other value is set as given. The source's
+  own properties are only `source_key`, set when it is made. Neither mapping may name `watermark`.
+
+Returns `written(count=n)`, `n` the number of targets linked, new or already there. Removing a link
+is `delete_links`. Every source label, and every target label, must match `LABEL_NAME_PATTERN`,
+checked in the method. The docstring lists the other `ValueError` cases.
+
+Conformance: `check_graph_writer_merge_links_contract(writer=..., read_incoming=...)`, where
+`read_incoming(label, id)` reads back the links into a node on the implementer's store.
 
 #### Worked examples, the store actually in production (surveyed 2026-10-07)
 

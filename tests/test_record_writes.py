@@ -90,6 +90,10 @@ class Store:
         return [(verb, t[0], t[1], dict(props))
                 for (s, verb, t), props in self.links.items() if s == (label, id)]
 
+    def read_incoming(self, label: str, id: str) -> list:
+        return [(verb, s, frozenset(self.labels[s]), dict(self.nodes[s]), dict(props))
+                for (s, verb, t), props in self.links.items() if t == (label, id)]
+
     # ── helpers ──
     def _upsert(self, label: str, id: str) -> tuple[dict, bool]:
         key = (label, id)
@@ -238,6 +242,38 @@ class Writer:
             return MeshWriteResult.written(count=0)
         del self.s.nodes[key], self.s.labels[key]
         return MeshWriteResult.written(count=1)
+
+    # ── batch 2 (tests/test_batch_2_reads_and_links.py) ──
+    def merge_links(self, initiator, *, verb, source_labels, source_key, target,
+                    properties={}):
+        initiator.require_person_or_delegate("graph.merge_links")
+        _blank(verb)
+        labels = _names("source_labels", source_labels)
+        if not labels or len(set(labels)) != len(labels):
+            raise ValueError("source_labels must name at least one label, each once")
+        key = _values("source_key", source_key, reserved=False, none=False)
+        props = _values("properties", properties, reserved=False)
+        if not key:
+            raise ValueError("an empty source_key names no node")
+        if "watermark" in key or "watermark" in props:
+            raise ValueError("watermark is the sequence's, never a caller's")
+        if not isinstance(target, NodeMatch):
+            raise ValueError("target must be a NodeMatch")
+        if not all(re.fullmatch(LABEL_NAME_PATTERN, l) for l in (*labels, *target.labels)):
+            raise ValueError("a label does not match LABEL_NAME_PATTERN")
+        targets = [k for k in self.s.nodes if self.s._matches(k, target)]
+        if not targets:
+            return MeshWriteResult.written(count=0)
+        src = next((k for k, n in self.s.nodes.items() if set(labels) <= self.s.labels[k]
+                    and all(k2 in n and n[k2] == v for k2, v in key.items())), None)
+        if src is None:
+            src = (labels[0], key.get("id") or f"_s{next(self.s._ids)}")
+            node, _ = self.s._upsert(*src)
+            node.update(key)
+            self.s.labels[src] = set(labels)
+        for t in targets:
+            self.s._set(self.s.links.setdefault((src, verb, t), {}), props)
+        return MeshWriteResult.written(count=len(targets))
 
     def delete_links(self, initiator, *, verb, source, target):
         initiator.require_person_or_delegate("graph.delete_links")

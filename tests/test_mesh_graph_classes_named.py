@@ -431,6 +431,11 @@ class _Writer:
         self._gate(initiator, "graph.delete_links")
         return MeshWriteResult.written(count=0)
 
+    def merge_links(self, initiator, *, verb, source_labels, source_key, target,
+                    properties={}):
+        self._gate(initiator, "graph.merge_links")
+        return MeshWriteResult.written(count=0)
+
 
 _WRITES = {
     "write_edge": lambda w, i: w.write_edge(i, identity=_ID),
@@ -447,6 +452,9 @@ _WRITES = {
     "delete_node_if_unlinked": lambda w, i: w.delete_node_if_unlinked(i, label="L", id="1"),
     "delete_links": lambda w, i: w.delete_links(
         i, verb="V", source=NodeMatch(labels=("L",), equals={"id": "1"}),
+        target=NodeMatch(labels=("L",), equals={"id": "2"})),
+    "merge_links": lambda w, i: w.merge_links(
+        i, verb="V", source_labels=("L",), source_key={"k": "x"},
         target=NodeMatch(labels=("L",), equals={"id": "2"})),
 }
 

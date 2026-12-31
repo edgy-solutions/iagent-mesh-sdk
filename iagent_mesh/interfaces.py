@@ -372,8 +372,9 @@ MESH_GRAPH_SERVICE_READS: tuple[str, ...] = (
 )
 
 
-#: What a label in a :class:`NodeMatch` must match in full: an identifier, which a store can
-#: name without quoting. Added 2026-12-28 with the record writes.
+#: What a label must match in full: an identifier, which a store can name without quoting.
+#: Added 2026-12-28 for a :class:`NodeMatch` label, and used by :meth:`MeshGraph.shape` and
+#: :meth:`MeshGraph.labels_of` for theirs.
 LABEL_NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_]*"
 
 
@@ -666,6 +667,67 @@ class MeshGraph(Protocol):
         producer wiring — until then this method exists to be typed against, not called.
         """
 
+    def shape(
+        self, initiator: Initiator, *, within: str, touching: Optional[str] = None
+    ) -> MeshResult:
+        """Which label sets and links the live graph holds inside the label ``within``.
+
+        **ADDED 2026-12-28, batch 2 of sdk-linux's missing methods.** It replaces the graph
+        expert's raw schema reads (``neo4j_expert/graph_schema.py``), which build the prompt's
+        picture of the graph.
+
+        Person only: ``initiator.require_person("graph.shape")``.
+
+        **Without ``touching``**, the method answers one row, ``{"labels": ..., "links": ...}``.
+        ``labels`` is the sorted tuple of the distinct label sets of the nodes that carry
+        ``within``, each set given as a sorted tuple. ``links`` is the sorted tuple of the
+        distinct ``(from_labels, verb, to_labels)`` of the links whose two ends both carry
+        ``within``. A link with one end outside is not shown.
+
+        **With ``touching``**, only the links with ``touching`` in the label set at either end
+        are kept. ``labels`` is then the label sets at the ends of the kept links, together with
+        those of every node in ``within`` that carries ``touching``. So a ``touching`` label
+        whose nodes no link touches answers ``answered`` with those nodes' label sets and no
+        links. It answers ``empty`` only when no node in ``within`` carries it.
+
+        The labels are given as the store holds them, ``within`` included. Leaving out the
+        domain label or an import label is the caller's own rule.
+
+        A ``within`` or ``touching`` that does not match :data:`LABEL_NAME_PATTERN` raises
+        ``ValueError`` before any read.
+
+        **A TIME LIMIT.** A read of every link in a domain can be slow. An implementation holds
+        a limit in seconds, set when it is built (the reads this replaces stop at 30), and
+        passes it to the store where the store can stop the read itself. A read that passes it
+        answers ``unreachable`` with a detail and never raises, so the caller goes on without a
+        picture of the graph instead of hanging.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | a node carries within (and touching, if given) | exactly one row of ``labels`` and ``links`` | none |
+        | ``empty`` | no node carries within (and touching, if given) | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked, or the time limit passed | none | required |
+        """
+
+    def labels_of(self, initiator: Initiator, *, within: str, uri: str) -> MeshResult:
+        """The label sets of the nodes in ``within`` whose ``uri`` property is ``uri``.
+
+        **ADDED 2026-12-28**, with :meth:`shape`, for the same caller: the graph expert reads the
+        labels of the question's resolved subject.
+
+        Person only: ``initiator.require_person("graph.labels_of")``. A ``within`` that does not
+        match :data:`LABEL_NAME_PATTERN`, or a blank ``uri``, raises ``ValueError`` before any
+        read. It keeps the same time limit as :meth:`shape`.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more nodes in within carry that uri | one or more, each ``{"labels": <sorted tuple>}``, one per node | none |
+        | ``empty`` | the store was asked and no node in within carries that uri | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked, or the time limit passed | none | required |
+        """
+
     def store_answers(self) -> MeshResult:
         """Does the store itself answer right now? No initiator — this is not a read on anyone's
         behalf, it is a liveness probe of the infrastructure, and what it reports has no person
@@ -746,6 +808,10 @@ class MeshOntology(Protocol):
     Protocol below is UNCHANGED and stays pure: the write half is a sibling class, never a new
     method here, so this Protocol's own "read-only" framing keeps being true rather than needing
     a third correction later.
+
+    **AMENDED 2026-12-28: three READS joined**, all of them reads: :meth:`construct_where`,
+    :meth:`holds_triples` and :meth:`store_answers`. They are batch 2 of sdk-linux's missing
+    methods. The rule above was that no write may come here, and none has.
     """
 
     MODES: tuple[str, ...] = ()
@@ -763,6 +829,80 @@ class MeshOntology(Protocol):
 
         TYPES INTACT IS THE POINT: the SELECT executor drops them, so a typed read has to be a
         CONSTRUCT and parse rather than a SELECT and guess.
+        """
+
+    def construct_where(
+        self,
+        initiator: Initiator,
+        *,
+        graphs: Sequence[str],
+        of_type: Sequence[str] = (),
+        with_predicate: Sequence[str] = (),
+    ) -> MeshResult:
+        """Every triple, in any of ``graphs``, whose subject has an ``rdf:type`` in ``of_type``
+        or carries a predicate in ``with_predicate``, as Turtle with term types intact.
+
+        **ADDED 2026-12-28, batch 2 of sdk-linux's missing methods.** It replaces the rule-set
+        CONSTRUCT behind the ontology service's ``/policy_rules``. :meth:`construct` takes one
+        subject, but a rule set is every subject of a kind.
+
+        Person or service: ``initiator.require_person_or_service("ontology.construct_where")``.
+        A rule set is policy and belongs to no person, and the route's one consumer is a service.
+        A delegate is refused.
+
+        ``graphs`` are full graph IRIs, as ``graph`` is on :meth:`ask`. The caller turns a domain
+        into its graphs. **A subject is selected in the same graph as its triples.** A type or
+        predicate in graph A selects the subject's triples in A only. Its triples in graph B come
+        back only if B selects it too. Each of these raises ``ValueError`` before
+        any read: ``graphs`` empty, ``of_type`` and ``with_predicate`` both empty (which would
+        read every triple), any of the three a bare ``str``, or a blank IRI in any of them.
+
+        Rows are Turtle text, the same as :meth:`construct`, and held to the same rule: a typed
+        literal stays typed.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more triples are selected | one or more, Turtle text | none |
+        | ``empty`` | the store was asked and no triple is selected | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+
+    def holds_triples(self, initiator: Initiator, *, graphs: Sequence[str]) -> MeshResult:
+        """Does any of ``graphs`` hold any triple?
+
+        **ADDED 2026-12-28**, with :meth:`construct_where`, for the same route. A caller uses it
+        to tell a graph that is missing or empty from one that holds no rules of the kind it
+        asked for.
+
+        Person or service, the same as :meth:`construct_where`, with the same ``graphs`` and the
+        same ``ValueError`` cases.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | one or more of graphs holds a triple | exactly one acknowledgement row, ``{"holds": True}`` | none |
+        | ``empty`` | the store was asked and none of graphs holds a triple | none | none |
+        | ``failed`` | the store was asked and raised | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
+        """
+
+    def store_answers(self) -> MeshResult:
+        """Does the RDF store itself answer right now? No initiator, the same as
+        :meth:`MeshGraph.store_answers` and :meth:`MeshVectors.store_answers`.
+
+        **ADDED 2026-12-28.** The 2026-12-11 request asked for one liveness read per protocol,
+        and this one was missing. It replaces the ontology service's start-up ``ASK {}``.
+
+        **IT ASKS THE STORE ITSELF.** A client with a local fallback store (an rdflib graph
+        answering when Jena does not) must not answer this from the fallback. A probe that the
+        fallback answers says yes every time, and so it can never fail.
+
+        **NEVER RAISES**, for the reason given on :meth:`MeshGraph.store_answers`.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the store responded | exactly one acknowledgement row, ``{"answers": True}`` | none |
+        | ``unreachable`` | it did not, for any reason | none | required |
         """
 
 
@@ -2063,6 +2203,9 @@ class MeshGraphWriter(Protocol):
     with no SDK method. The two that report a number use :attr:`MeshWriteResult.count`; the two
     that move a counter use :attr:`MeshWriteResult.watermark`. An implementation without them
     stops passing ``isinstance(x, MeshGraphWriter)``.
+
+    **AMENDED A SEVENTH TIME, 2026-12-28.** ``merge_links`` joined, from batch 2 of the same
+    table. It reports a number with :attr:`MeshWriteResult.count`.
     """
 
     def write_edge(
@@ -2358,6 +2501,45 @@ class MeshGraphWriter(Protocol):
         store is asked, when ``verb`` is blank or ``source`` or ``target`` is not a
         :class:`NodeMatch`. It checks each label against :data:`LABEL_NAME_PATTERN` itself too,
         so a ``NodeMatch`` built without validation cannot put a label in the query.
+        """
+
+    def merge_links(
+        self,
+        initiator: Initiator,
+        *,
+        verb: str,
+        source_labels: Sequence[str],
+        source_key: Mapping[str, RecordValue],
+        target: NodeMatch,
+        properties: Mapping[str, RecordValue] = MappingProxyType({}),
+    ) -> MeshWriteResult:
+        """For every node matching ``target``, merge one ``verb`` link to it from the node that
+        carries every one of ``source_labels`` and the ``source_key`` values, making that node if
+        none exists, and set ``properties`` on each link. Person or delegate only:
+        ``initiator.require_person_or_delegate("graph.merge_links")`` refuses a service.
+
+        **ADDED 2026-12-28, batch 2 of sdk-linux's missing methods**, for a steward's part
+        corrections, which link a part to the notices of one ingest (``promotion_stores.py``).
+        Removing a link is :meth:`delete_links`.
+
+        - **Nothing matched, nothing made.** When no node matches ``target`` the count is 0 and
+          no source node is made. The source exists to be linked.
+        - **One link per pair.** A repeated call finds the link and sets its properties again.
+          It never adds a second link.
+        - **A ``None`` value removes that property from the link.** Every other value is set as
+          given, and keeps its type. The source node's own properties are only ``source_key``,
+          set when the node is made. Neither ``source_key`` nor ``properties`` may hold
+          ``RECORD_RESERVED_PROPERTIES``' ``watermark``.
+
+        It returns ``MeshWriteResult.written(count=n)``, with ``n`` the number of target nodes
+        linked, whether each link was new or already there.
+
+        Raises ``ValueError`` before the store is asked when any of these holds: ``verb`` is
+        blank; ``source_labels`` is empty, a bare ``str``, holds a blank label, holds one
+        twice, or holds one that does not match :data:`LABEL_NAME_PATTERN`; ``source_key`` is empty, has a blank name, holds ``None`` or names
+        ``watermark``; ``properties`` has a blank name or names ``watermark``; a value is not a
+        :data:`RecordValue`; ``target`` is not a :class:`NodeMatch`. It checks ``target``'s labels
+        against :data:`LABEL_NAME_PATTERN` itself too, as :meth:`delete_links` does.
         """
 
 

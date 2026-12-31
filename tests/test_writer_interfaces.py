@@ -109,8 +109,15 @@ def test_the_read_interfaces_gained_NO_new_method():
         "class_edges",
         # ORDERED 2026-12-22 by the architect: a schema read, admitted for a service.
         "classes_named",
+        # ADDED 2026-12-28, batch 2 of sdk-linux's missing methods: two person-only reads of
+        # the live graph's shape.
+        "shape", "labels_of",
     }
-    assert {n for n in dir(MeshOntology) if not n.startswith("_") and n != "MODES"} == {"ask", "construct"}
+    assert {n for n in dir(MeshOntology) if not n.startswith("_") and n != "MODES"} == {
+        "ask", "construct",
+        # ADDED 2026-12-28, batch 2: three reads. None writes.
+        "construct_where", "holds_triples", "store_answers",
+    }
     assert {n for n in dir(MeshVectors) if not n.startswith("_") and n != "MODES"} == {
         "embedding_model", "nominate", "collection_present", "fields",
         "store_answers", "close",
@@ -139,6 +146,8 @@ def test_MeshGraphWriter_declares_write_and_delete_as_the_write_half():
         "edge_payloads",
         # ADDED 2026-12-28, batch 1 of sdk-linux's missing methods
         "write_record", "update_records", "delete_node_if_unlinked", "delete_links",
+        # ADDED 2026-12-28, batch 2
+        "merge_links",
     }
 
 
