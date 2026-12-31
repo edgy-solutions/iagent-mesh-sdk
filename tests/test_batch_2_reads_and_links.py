@@ -17,6 +17,7 @@ from iagent_mesh import (
     LABEL_NAME_PATTERN,
     ConformanceFailure,
     Initiator,
+    ServiceIdentityRefused,
     MeshGraph,
     MeshGraphWriter,
     MeshOntology,
@@ -316,8 +317,14 @@ def _iris(where: str, values: Any, *, required: bool = False) -> tuple:
 class Ontology:
     MODES: tuple = ()
 
-    def __init__(self, triples: list = _TRIPLES, up: bool = True) -> None:
-        self.t, self.up = triples, up
+    def __init__(self, triples: list = _TRIPLES, up: bool = True,
+                 vocabulary: tuple = (RULE, CHANGE_CLASS)) -> None:
+        self.t, self.up, self.vocabulary = triples, up, frozenset(vocabulary)
+
+    def _service_may(self, initiator, types: tuple, preds: tuple) -> None:
+        if initiator.kind == "service" and not {*types, *preds} <= self.vocabulary:
+            raise ServiceIdentityRefused("ontology.construct_where: a service reads the rule "
+                                         "vocabulary only")
 
     def ask(self, initiator, *, iri, graph=None):
         raise NotImplementedError
@@ -337,6 +344,7 @@ class Ontology:
         types, preds = _iris("of_type", of_type), _iris("with_predicate", with_predicate)
         if not types and not preds:
             raise ValueError("no type and no predicate would read every triple")
+        self._service_may(initiator, types, preds)
         picked = set()
         for g in {G for G, *_ in self.t if self._in(G, graphs)}:
             here = [(s, p, o) for G, s, p, o in self.t if G == g]
@@ -366,7 +374,8 @@ def _construct_check(impl: Ontology) -> None:
         type_terms=('"false"^^xsd:boolean',), predicate_terms=('"Major"@en',),
         unselected_terms=('"unselected"@en', '"true"^^xsd:boolean'),
         cross_graph_terms=('"typed in G1 only"@en',),
-        absent_type="http://x/Nothing")
+        absent_type="http://x/Nothing",
+        service_vocabulary=(RULE, CHANGE_CLASS), content_type="http://x/Part")
 
 
 def _holds_check(impl: Ontology) -> None:
@@ -410,6 +419,26 @@ class AdmitsADelegate(Ontology):
         return super().construct_where(Initiator(subject="s", kind="service"), **kw)
 
 
+class ServiceReadsContent(Ontology):
+    def _service_may(self, initiator, types, preds):
+        return None
+
+
+class ChecksTheFirstTermOnly(Ontology):
+    def _service_may(self, initiator, types, preds):
+        super()._service_may(initiator, types[:1], preds[:1])
+
+
+class ChecksTypesOnly(Ontology):
+    def _service_may(self, initiator, types, preds):
+        super()._service_may(initiator, types, ())
+
+
+class RefusesAPersonContent(Ontology):
+    def _service_may(self, initiator, types, preds):
+        super()._service_may(Initiator(subject="s", kind="service"), types, preds)
+
+
 class FallbackAnswers(Ontology):
     def store_answers(self):
         return MeshResult.answered([{"answers": True}])
@@ -427,6 +456,11 @@ class RaisesWhenDown(Ontology):
     (ReadsEveryGraph, "which it does not select"),
     (SelectsAcrossGraphs, "contains '\"typed in G1 only\"@en'"),
     (AdmitsADelegate, "answered a delegate"),
+    # ADDED 2026-12-31, saf's ruling: a service reads the rule vocabulary only
+    (ServiceReadsContent, "a service asked for a content type and was answered"),
+    (ChecksTheFirstTermOnly, "a service asked for a rule type and a content type"),
+    (ChecksTypesOnly, "a service asked for a content type as a predicate"),
+    (RefusesAPersonContent, "a person asking for a content type was refused"),
 ])
 def test_the_construct_where_check_fails_a_store_with_its_defect(broken, expect):
     with pytest.raises(ConformanceFailure, match=expect):

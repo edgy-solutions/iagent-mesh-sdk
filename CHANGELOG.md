@@ -30,6 +30,7 @@ version field — it stays at the value it forked from until a release ceremony 
 - `MeshGraphWriter.linked_sources(initiator, *, verb, source_labels, source_key, target)` answers one row, `{"targets": n, "sources": keys}`: the count of nodes matching `target`, linked or not, and the distinct `source_key` values of the sources carrying `source_labels` that have a `verb` link to one of them. `targets=0` is `answered`, so "no such notice" and "a notice with no parts" read apart. It admits a person or a delegate, withholds nothing, and checks `verb`, `source_key` and every label against `LABEL_NAME_PATTERN` itself. An implementation without it stops passing `isinstance(x, MeshGraphWriter)`.
 - `MeshCatalogue.search` takes `platforms=()` and `types=()`. Types are compared without case; a type the catalogue does not know is `failed` with the catalogue's message, never `empty`. `MeshCatalogueRemoteClient` sends both and fails an answer holding an asset of a type it did not ask for.
 - Conformance: `check_graph_writer_linked_sources_contract` and `check_mesh_catalogue_search_filters_contract`.
+- `MeshOntology.construct_where` from a service reads the rule vocabulary only (saf, 2026-12-31). An implementation is built with its policy vocabulary; a service naming any other type or predicate raises `ServiceIdentityRefused` before the store is asked. A person's call and `holds_triples` are unchanged. `check_ontology_construct_where_contract` takes `service_vocabulary` and `content_type`.
 
 ## 0.9.37 — released 2026-12-25
 

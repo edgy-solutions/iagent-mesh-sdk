@@ -850,6 +850,15 @@ class MeshOntology(Protocol):
         A rule set is policy and belongs to no person, and the route's one consumer is a service.
         A delegate is refused.
 
+        **AMENDED 2026-12-31, on saf's ruling: a service reads the rule vocabulary only.** An
+        implementation is built with its policy vocabulary, the type and predicate IRIs a service
+        may name. In invincible-agent that is the rule type, ``owl:Ontology`` and the change-class
+        predicate, which ``/policy_rules`` already takes from config. When the initiator is a
+        service, every IRI in ``of_type`` and ``with_predicate`` must be in that vocabulary. Any
+        other raises :class:`ServiceIdentityRefused` before the store is asked, because it would
+        be a content read with nobody behind it. A person's call is unchanged. The service
+        initiator is the calling service as verified, never a name from a request body.
+
         ``graphs`` are full graph IRIs, as ``graph`` is on :meth:`ask`. The caller turns a domain
         into its graphs. **A subject is selected in the same graph as its triples.** A type or
         predicate in graph A selects the subject's triples in A only. Its triples in graph B come
@@ -876,7 +885,8 @@ class MeshOntology(Protocol):
         asked for.
 
         Person or service, the same as :meth:`construct_where`, with the same ``graphs`` and the
-        same ``ValueError`` cases.
+        same ``ValueError`` cases. It takes no vocabulary: it tells a service only whether a named
+        graph holds a triple (saf, 2026-12-31).
 
         | outcome | when | rows | detail |
         |---|---|---|---|

@@ -5866,6 +5866,8 @@ def check_ontology_construct_where_contract(
     unselected_terms: Sequence[str],
     cross_graph_terms: Sequence[str],
     absent_type: str,
+    service_vocabulary: Sequence[str],
+    content_type: str,
 ) -> None:
     """Proves ``impl.construct_where`` selects by type and by predicate, each alone and both
     together, selects a subject only in the graph that selects it, leaves out every other
@@ -5880,6 +5882,11 @@ def check_ontology_construct_where_contract(
     ``with_predicate`` selects only in another of ``graphs``.
     At least one selected term must carry a datatype or a language tag. ``absent_type`` is a type
     no subject in ``graphs`` has.
+
+    ``service_vocabulary`` is the implementation's policy vocabulary, the IRIs a service may name
+    (saf, 2026-12-31); ``of_type`` and ``with_predicate`` must be in it. ``content_type`` is a
+    type outside it. A service naming it, alone, beside a vocabulary term, or as a predicate, must
+    be refused with ``ServiceIdentityRefused``; a person naming it must not be.
     """
     op = "ontology.construct_where"
     for name, terms in (("type_terms", type_terms), ("predicate_terms", predicate_terms),
@@ -5892,8 +5899,36 @@ def check_ontology_construct_where_contract(
         _fail(op, "fixture does not discriminate: no selected term carries a datatype or a "
                   "language tag, so a construct that dropped term types would pass")
     graphs, of_type, with_predicate = tuple(graphs), tuple(of_type), tuple(with_predicate)
+    if isinstance(service_vocabulary, str) or not service_vocabulary:
+        _fail(op, "fixture service_vocabulary must be a non-empty sequence of IRIs")
+    vocabulary = set(service_vocabulary)
+    if not set(of_type) | set(with_predicate) <= vocabulary or content_type in vocabulary:
+        _fail(op, "the fixture is unsound: of_type and with_predicate must be in "
+                  "service_vocabulary, and content_type must not be")
     _person_or_service(op, lambda who: impl.construct_where(
         who, graphs=graphs, of_type=of_type, with_predicate=with_predicate))
+    for what, kw in (
+        ("a content type", dict(of_type=(content_type,))),
+        ("a rule type and a content type", dict(of_type=(*of_type, content_type),
+                                                with_predicate=with_predicate)),
+        ("a content type as a predicate", dict(with_predicate=(content_type,))),
+    ):
+        try:
+            got = impl.construct_where(_CONF_SERVICE, graphs=graphs, **kw)
+        except ServiceIdentityRefused:
+            continue
+        except Exception as e:  # noqa: BLE001
+            _fail(op, f"a service asked for {what}: it must be refused with "
+                      f"ServiceIdentityRefused, got {type(e).__name__}: {e}")
+        _fail(op, f"a service asked for {what} and was answered ({got!r}). A service reads "
+                  f"the rule vocabulary only; anything else is refused before the store is asked")
+    try:
+        mine = impl.construct_where(_CONF_PERSON, graphs=graphs, of_type=(content_type,))
+    except ServiceIdentityRefused as e:
+        _fail(op, f"a person asking for a content type was refused ({e}). The vocabulary "
+                  f"binds a service only")
+    if not isinstance(mine, MeshResult) or mine.outcome not in ("answered", "empty"):
+        _fail(op, f"a person asking for a content type was not answered: got {mine!r}")
 
     def read(what: str, **kw) -> str:
         return _turtle(op, what, impl.construct_where(_CONF_PERSON, graphs=graphs, **kw))

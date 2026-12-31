@@ -497,6 +497,13 @@ selected in the same graph as its triples: a type in graph A brings back its tri
 `ValueError` before any read: `graphs` empty, `of_type` and `with_predicate` both empty, any of the
 three a bare `str`, or a blank IRI. Rows are Turtle text with term types intact, as for `construct`.
 
+**A service reads the rule vocabulary only** (saf, 2026-12-31). An implementation is built with its
+policy vocabulary, the type and predicate IRIs a service may name; in invincible-agent, the rule
+type, `owl:Ontology` and the change-class predicate, from config. When the initiator is a service,
+every IRI in `of_type` and `with_predicate` must be in it, or the call raises
+`ServiceIdentityRefused` before the store is asked. A person's call is unchanged. The service
+initiator is the calling service as verified, never a name from a request body.
+
 | outcome | when | rows | detail |
 | --- | --- | --- | --- |
 | `answered` | one or more triples are selected | one or more, Turtle text | none |
@@ -505,7 +512,8 @@ three a bare `str`, or a blank IRI. Rows are Turtle text with term types intact,
 | `unreachable` | the store could not be asked | none | required |
 
 `holds_triples` serves the same route: it tells a graph that is missing or empty from one that holds
-no rules of the kind asked for. Same caller rule, same `graphs`, same `ValueError` cases.
+no rules of the kind asked for. Same caller rule, same `graphs`, same `ValueError` cases. It takes no
+vocabulary: it tells a service only whether a named graph holds a triple.
 
 | outcome | when | rows | detail |
 | --- | --- | --- | --- |
@@ -524,7 +532,8 @@ raises.
 | `answered` | the store responded | exactly one acknowledgement row, `{"answers": True}` | none |
 | `unreachable` | it did not, for any reason | none | required |
 
-Conformance: `check_ontology_construct_where_contract`, `check_ontology_holds_triples_contract`, and
+Conformance: `check_ontology_construct_where_contract` (its `service_vocabulary` is the
+implementation's, and its `content_type` a type outside it), `check_ontology_holds_triples_contract`, and
 `check_store_answers_contract(answering, silent)`, which serves any protocol's `store_answers`.
 
 #### Worked example, the one store actually in production (surveyed 2026-10-07)
