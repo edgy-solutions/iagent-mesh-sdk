@@ -184,6 +184,14 @@ class CountsWhatItLookedAt(BoundedReader):
         return f"looked at {self.cap}" if self._stopped() else None
 
 
+class CountsOnlyWhenItFoundRows(BoundedReader):
+    """Sets a detail only when it stopped AND found rows, so the empty arm cannot see it: only
+    the arm for a short ``answered`` read can (rev-b's R4 on #59)."""
+
+    def detail(self, rows):
+        return f"{len(rows)} of more" if self._stopped() and rows else None
+
+
 class FakeAnEmptyFixture(BoundedReader):
     def read(self):
         r = super().read()
@@ -203,6 +211,7 @@ class FakeAnEmptyFixture(BoundedReader):
         (AlwaysTruncated, "ran to the end carried completeness 'truncated'"),
         (WithheldIsUnknown, "stopped after finding rows carried completeness 'unknown'"),
         (CountsWhatItLookedAt, "carried detail 'looked at 2'"),
+        (CountsOnlyWhenItFoundRows, "stopped after finding rows carried detail '1 of more'"),
         (FakeAnEmptyFixture, "the fixture is unsound"),
     ],
     ids=lambda v: v.__name__ if isinstance(v, type) else None,
