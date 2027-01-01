@@ -62,6 +62,26 @@ So the requirement is phrased over reads that go through these interfaces, and a
 degrade-open is expressed THROUGH the type rather than around it. **An exemption would hide the
 one decision worth showing** — which is the same failure as the collapse itself, arriving as
 policy instead of as a bug.
+
+── A READ THAT STOPPED AT ITS BOUND, added 2026-12-31 at saf's request ──────────────────────
+A read with a bound (a round limit, a ceiling on rows looked at, a scroll cap) can stop before
+the store is exhausted. Until now that read and one that found everything gave the same value.
+``completeness`` says which: ``"complete"`` (the read ran to the end), ``"truncated"`` (it
+stopped at its bound; the rows, which may be none, are what it found first, and there may be
+more) or ``"unknown"`` (the provider has not said). The values and the default are those of
+:class:`~iagent_mesh.enumeration.EnumerateInstancesResponse`, so one rule covers both.
+
+**The default is ``"unknown"``, and ``"unknown"`` never reads as complete.** A provider that
+has not been changed makes no claim, and :attr:`MeshResult.may_be_short` is True for it.
+
+**The marker says only that the list may be short. It never says why.** Rows withheld from
+this initiator, rows that cannot be served and a plain bound all give ``"truncated"``, the same
+value with nothing beside it: no count, no ids, no cause. A marker with one value for
+"withheld" and another for "too many" would tell the person what they may not read. The
+provider sets it from its own bound; it is never worked out from ``len(rows) < limit``.
+
+A cut-short read is a reply, not a failure: ``failed`` and ``unreachable`` carry no
+completeness claim, so on them the field stays ``"unknown"`` (enforced).
 """
 
 from __future__ import annotations
@@ -73,6 +93,8 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 __all__ = [
     "OUTCOMES",
     "Outcome",
+    "COMPLETENESS",
+    "Completeness",
     "MeshResult",
     "AmbiguousResultTruth",
     "ResultNotAnswered",
@@ -87,6 +109,12 @@ T = TypeVar("T")
 OUTCOMES = ("answered", "empty", "failed", "unreachable")
 
 Outcome = Literal["answered", "empty", "failed", "unreachable"]
+
+#: Whether a reply is the whole of what the read could find. ``"unknown"`` is the default and
+#: is never read as ``"complete"``; see the module docstring.
+COMPLETENESS = ("complete", "truncated", "unknown")
+
+Completeness = Literal["complete", "truncated", "unknown"]
 
 
 class AmbiguousResultTruth(TypeError):
@@ -128,6 +156,15 @@ class MeshResult(BaseModel, Generic[T]):
     type built to end silent corrections.** A typo is the implementer's to fix, and a refusal is
     how they find out they made one."""
 
+    completeness: Completeness = "unknown"
+    """Whether the reply is all the read could find: ``"complete"``, ``"truncated"`` (the read
+    stopped at its bound, so there may be more, on ``answered`` and on ``empty`` alike) or
+    ``"unknown"`` (the provider has not said, the default). It says only that the list may be
+    short, never why: withheld rows and a plain bound set the same value. The provider sets it
+    from its own bound, never from ``len(rows) < limit``. On ``failed`` and ``unreachable`` it
+    stays ``"unknown"``. Read it through :attr:`may_be_short`, which treats ``"unknown"`` as
+    possibly short."""
+
     detail: Optional[str] = None
     """Why, for a failure. Required on ``failed`` and ``unreachable`` — a failure with no reason
     reaches an operator as "something went wrong" and is the reason these went unnoticed."""
@@ -166,18 +203,34 @@ class MeshResult(BaseModel, Generic[T]):
                 f"outcome={self.outcome!r} with no detail — a failure that cannot say why is "
                 f"how these stayed invisible for sixty-seven days"
             )
+        if self.outcome in ("failed", "unreachable") and self.completeness != "unknown":
+            raise ValueError(
+                f"outcome={self.outcome!r} with completeness={self.completeness!r} — a failure "
+                f"found nothing to be complete or cut short; only a reply carries the claim"
+            )
         return self
 
     # ── constructors, so the coherent cases are the short ones ───────────────────────────
 
     @classmethod
-    def answered(cls, rows: Sequence[T], *, mode: str | None = None) -> "MeshResult[T]":
-        return cls(outcome="answered", rows=tuple(rows), mode=mode)
+    def answered(
+        cls,
+        rows: Sequence[T],
+        *,
+        mode: str | None = None,
+        completeness: Completeness = "unknown",
+    ) -> "MeshResult[T]":
+        return cls(outcome="answered", rows=tuple(rows), mode=mode, completeness=completeness)
 
     @classmethod
-    def empty(cls, *, mode: str | None = None) -> "MeshResult[T]":
-        """ASKED, AND NOTHING MATCHED. A real answer, and not the same thing as a failure."""
-        return cls(outcome="empty", mode=mode)
+    def empty(
+        cls, *, mode: str | None = None, completeness: Completeness = "unknown"
+    ) -> "MeshResult[T]":
+        """ASKED, AND NOTHING MATCHED. A real answer, and not the same thing as a failure.
+
+        With ``completeness="truncated"``, nothing matched IN WHAT THE READ COULD SEARCH before
+        it stopped at its bound. A reply built on that never says "nothing was found"."""
+        return cls(outcome="empty", mode=mode, completeness=completeness)
 
     @classmethod
     def failed(cls, detail: str, *, mode: str | None = None) -> "MeshResult[T]":
@@ -199,6 +252,23 @@ class MeshResult(BaseModel, Generic[T]):
         see which question is being asked, where ``if r`` cannot.
         """
         return self.outcome in ("answered", "empty")
+
+    @property
+    def may_be_short(self) -> bool:
+        """True unless the provider said ``"complete"``: the rows, which may be none, may not be
+        all there is. ``"unknown"`` is True, because a provider that said nothing has not said
+        the list is whole. The note a reply shows for it is the caller's wording, and names no
+        cause: withheld rows and a plain bound look the same here.
+
+        Raises :class:`ResultNotAnswered` on ``failed`` and ``unreachable``: a failure is not a
+        short list, and must not be shown as one.
+        """
+        if not self.answered_ok:
+            raise ResultNotAnswered(
+                f"may_be_short on a read that did not answer: outcome={self.outcome!r} "
+                f"detail={self.detail!r}"
+            )
+        return self.completeness != "complete"
 
     def require(self, what: str = "read") -> tuple[T, ...]:
         """Rows, or raise naming the outcome. The safe one-liner, so nobody writes the unsafe one.
