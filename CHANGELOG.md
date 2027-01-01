@@ -6,7 +6,7 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## Unreleased
+## 0.9.38 — released 2026-12-31
 
 ### Added
 - Batch 1 of sdk-linux's table of raw writes and reads with no SDK method: four `MeshGraphWriter` writes and one `MeshArtifacts` read. Each write admits a person or a delegate and refuses a service.
