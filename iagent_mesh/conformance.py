@@ -132,6 +132,8 @@ __all__ = [
     "check_ontology_construct_where_contract",
     "check_ontology_holds_triples_contract",
     "check_store_answers_contract",
+    "check_graph_writer_linked_sources_contract",
+    "check_mesh_catalogue_search_filters_contract",
 ]
 
 
@@ -2420,6 +2422,65 @@ def check_mesh_catalogue_truncation_contract(
                      "\"truncated\"")
     if under.mode != "complete":
         _fail(where, f"a full answer carried mode {under.mode!r}, not 'complete'")
+
+
+def check_mesh_catalogue_search_filters_contract(
+    *,
+    call_all: Callable[[], MeshResult],
+    call_on_platforms: Callable[[], MeshResult],
+    on_platforms_urns: Collection[str],
+    call_of_types: Callable[[], MeshResult],
+    of_types_urns: Collection[str],
+    types: Sequence[str],
+    call_unknown_type: Callable[[], MeshResult],
+) -> None:
+    """Proves ``search``'s ``platforms`` and ``types`` filter, added 2026-12-31.
+
+    The four calls make the SAME search, as an entitled person, with a ``limit`` the store
+    does not reach. ``call_all`` uses no filter. ``call_on_platforms`` filters by platforms the
+    fixture chose, and must answer exactly ``on_platforms_urns``. ``call_of_types`` filters by
+    ``types``, and must answer exactly ``of_types_urns``, each row's ``type`` one of ``types``
+    without regard to case. Each of those two sets must be a part of the unfiltered answer and
+    not the whole of it, or the fixture cannot tell a filter from none. ``call_unknown_type``
+    filters by a type the catalogue does not know: ``failed`` with a detail, never ``empty``
+    and never a raise.
+    """
+    op = "catalogue.search"
+
+    def urns(what: str, result: Any) -> set:
+        _outcome(op, what, result, "answered")
+        return {r.urn for r in result.rows}
+
+    every = urns("the unfiltered search", call_all())
+    for what, want in (("on_platforms_urns", set(on_platforms_urns)),
+                       ("of_types_urns", set(of_types_urns))):
+        if not want or not want < every:
+            _fail(op, f"the fixture is unsound: {what} must be some of the unfiltered answer's "
+                      f"URNs and not all of them, got {sorted(want)!r} of {sorted(every)!r}")
+
+    on = urns("the search filtered by platforms", call_on_platforms())
+    if on != set(on_platforms_urns):
+        _fail(op, f"filtered by platforms it answered {sorted(on)!r}, expected exactly "
+                  f"{sorted(on_platforms_urns)!r}")
+
+    typed = call_of_types()
+    of = urns("the search filtered by types", typed)
+    if of != set(of_types_urns):
+        _fail(op, f"filtered by types it answered {sorted(of)!r}, expected exactly "
+                  f"{sorted(of_types_urns)!r}")
+    wanted = {t.casefold() for t in types}
+    for row in typed.rows:
+        if row.type.casefold() not in wanted:
+            _fail(op, f"filtered by types {list(types)!r} it answered {row.urn!r} of type "
+                      f"{row.type!r}")
+
+    try:
+        unknown = call_unknown_type()
+    except Exception as e:  # noqa: BLE001
+        _fail(op, f"a type the catalogue does not know raised {type(e).__name__}: {e}. It must "
+                  f"answer failed with the catalogue's message")
+    # MeshResult itself refuses a failed result with a blank detail, so failed is enough here.
+    _outcome(op, "a type the catalogue does not know", unknown, "failed")
 
 
 def check_mesh_catalogue_identity_contract(
@@ -5516,6 +5577,102 @@ def check_graph_writer_merge_links_contract(
         _fail(op, "a refused call changed the link into n-1")
 
 
+def check_graph_writer_linked_sources_contract(
+    *,
+    writer: Any,
+    source_label: str = "ConformanceNoticePart",
+    domain_label: str = "ConformanceDomain",
+    target_label: str = "ConformanceNotice",
+    sequence: str = "conformance_linked_sources",
+) -> None:
+    """Proves ``writer.linked_sources`` counts every matched target, linked or not, answers
+    ``targets=0`` for a target that does not exist, lists only the sources that carry every
+    source label and link by the verb, and refuses a bad name before the store is asked. It
+    writes the targets with ``write_record`` and the links with ``merge_links``, so those must
+    conform too."""
+    op = "graph.linked_sources"
+    labels = (source_label, domain_label)
+
+    def tgt(**equals: Any) -> NodeMatch:
+        return NodeMatch(labels=(target_label,), equals=equals)
+
+    _refuses_service(op, lambda who: writer.linked_sources(
+        who, verb="SUBJECT_TO", source_labels=labels, source_key="mpn", target=tgt(notice="a")))
+    for nid, notice in (("t-a", "a"), ("t-b", "b"), ("t-c", "c")):
+        _written(op, f"writing target {nid}", writer.write_record(
+            _CONF_PERSON, label=target_label, id=nid, properties={"notice": notice},
+            sequence=sequence))
+    for verb, slabels, mpn in (("SUBJECT_TO", labels, "p1"), ("SUBJECT_TO", labels, "p2"),
+                               ("SUBJECT_TO", (source_label,), "p3"),
+                               ("MENTIONS", labels, "p4")):
+        _written(op, f"linking {mpn}", writer.merge_links(
+            _CONF_PERSON, verb=verb, source_labels=slabels, source_key={"mpn": mpn},
+            target=tgt(notice="a")))
+    _written(op, "linking p1 to notice c as well", writer.merge_links(
+        _CONF_PERSON, verb="SUBJECT_TO", source_labels=labels, source_key={"mpn": "p1"},
+        target=tgt(notice="c")))
+
+    def ask(target: NodeMatch, what: str) -> tuple:
+        got = writer.linked_sources(_CONF_PERSON, verb="SUBJECT_TO", source_labels=labels,
+                                    source_key="mpn", target=target)
+        _outcome(op, what, got, "answered")
+        if len(got.rows) != 1 or not isinstance(got.rows[0], Mapping):
+            _fail(op, f"{what}: expected exactly one row of targets and sources, got "
+                      f"{got.rows!r}")
+        row = got.rows[0]
+        if set(row) != {"targets", "sources"}:
+            _fail(op, f"{what}: the row's keys are {sorted(row)!r}, not ['sources', 'targets']")
+        n, keys = row["targets"], row["sources"]
+        if type(n) is not int or n < 0:
+            _fail(op, f"{what}: targets is {n!r}, not a count")
+        if isinstance(keys, (str, bytes)) or not isinstance(keys, Iterable):
+            _fail(op, f"{what}: sources is {keys!r}, not a sequence of key values")
+        keys = list(keys)
+        if len(set(keys)) != len(keys):
+            _fail(op, f"{what}: sources lists a source twice: {keys!r}")
+        return n, set(keys)
+
+    linked = ask(tgt(notice="a"), "a target with links")
+    if linked != (1, {"p1", "p2"}):
+        _fail(op, f"notice a, linked by SUBJECT_TO from p1 and p2 (p3 lacks the domain label, p4 "
+                  f"links by another verb): expected targets=1 sources={{'p1', 'p2'}}, got "
+                  f"targets={linked[0]!r} sources={sorted(linked[1])!r}")
+    bare = ask(tgt(notice="b"), "a target with no links")
+    if bare != (1, set()):
+        _fail(op, f"notice b exists and nothing links to it: expected targets=1 and no sources, "
+                  f"got targets={bare[0]!r} sources={sorted(bare[1])!r}")
+    absent = ask(tgt(notice="none"), "a target that does not exist")
+    if absent != (0, set()):
+        _fail(op, f"no notice is 'none': expected targets=0 and no sources, got "
+                  f"targets={absent[0]!r} sources={sorted(absent[1])!r}")
+    assert_fixture_discriminates(f"{op} no target vs one unlinked", absent, bare,
+                                 describe=lambda r: r[0])
+    both = ask(NodeMatch(labels=(target_label,), one_of={"notice": ("a", "c")}),
+               "two targets, one source linked to both")
+    if both != (2, {"p1", "p2"}):
+        _fail(op, f"notices a and c, p1 linked to both: expected targets=2 sources={{'p1', "
+                  f"'p2'}}, got targets={both[0]!r} sources={sorted(both[1])!r}")
+
+    good = dict(verb="SUBJECT_TO", source_labels=labels, source_key="mpn", target=tgt(notice="a"))
+    for why, change in (
+        ("a blank verb", {"verb": " "}),
+        ("a verb that is not a label name", {"verb": "SUBJECT_TO]->() DETACH DELETE (n"}),
+        ("a blank source key", {"source_key": " "}),
+        ("a source key that is not a label name", {"source_key": "mpn} RETURN 1 //"}),
+        ("no source labels", {"source_labels": ()}),
+        ("source labels as a bare str", {"source_labels": source_label}),
+        ("a source label twice", {"source_labels": (source_label, source_label)}),
+        ("a blank source label", {"source_labels": (source_label, " ")}),
+        ("a source label that is not a label name", {"source_labels": (source_label, "a b")}),
+        ("a target that is not a NodeMatch", {"target": {"labels": (target_label,)}}),
+        ("a target NodeMatch built without validation, holding a label that is not a label "
+         "name", {"target": NodeMatch.model_construct(labels=("x) DETACH DELETE (n",),
+                                                     equals={"notice": "a"}, one_of={})}),
+    ):
+        _raises_value_error(op, why, lambda change=change: writer.linked_sources(
+            _CONF_PERSON, **{**good, **change}))
+
+
 def _label_sets(sets: Iterable[Iterable[str]]) -> tuple:
     return tuple(sorted(tuple(sorted(s)) for s in sets))
 
@@ -5709,6 +5866,8 @@ def check_ontology_construct_where_contract(
     unselected_terms: Sequence[str],
     cross_graph_terms: Sequence[str],
     absent_type: str,
+    service_vocabulary: Sequence[str],
+    content_type: str,
 ) -> None:
     """Proves ``impl.construct_where`` selects by type and by predicate, each alone and both
     together, selects a subject only in the graph that selects it, leaves out every other
@@ -5723,6 +5882,11 @@ def check_ontology_construct_where_contract(
     ``with_predicate`` selects only in another of ``graphs``.
     At least one selected term must carry a datatype or a language tag. ``absent_type`` is a type
     no subject in ``graphs`` has.
+
+    ``service_vocabulary`` is the implementation's policy vocabulary, the IRIs a service may name
+    (saf, 2026-12-31); ``of_type`` and ``with_predicate`` must be in it. ``content_type`` is a
+    type outside it. A service naming it, alone, beside a vocabulary term, or as a predicate, must
+    be refused with ``ServiceIdentityRefused``; a person naming it must not be.
     """
     op = "ontology.construct_where"
     for name, terms in (("type_terms", type_terms), ("predicate_terms", predicate_terms),
@@ -5735,8 +5899,36 @@ def check_ontology_construct_where_contract(
         _fail(op, "fixture does not discriminate: no selected term carries a datatype or a "
                   "language tag, so a construct that dropped term types would pass")
     graphs, of_type, with_predicate = tuple(graphs), tuple(of_type), tuple(with_predicate)
+    if isinstance(service_vocabulary, str) or not service_vocabulary:
+        _fail(op, "fixture service_vocabulary must be a non-empty sequence of IRIs")
+    vocabulary = set(service_vocabulary)
+    if not set(of_type) | set(with_predicate) <= vocabulary or content_type in vocabulary:
+        _fail(op, "the fixture is unsound: of_type and with_predicate must be in "
+                  "service_vocabulary, and content_type must not be")
     _person_or_service(op, lambda who: impl.construct_where(
         who, graphs=graphs, of_type=of_type, with_predicate=with_predicate))
+    for what, kw in (
+        ("a content type", dict(of_type=(content_type,))),
+        ("a rule type and a content type", dict(of_type=(*of_type, content_type),
+                                                with_predicate=with_predicate)),
+        ("a content type as a predicate", dict(with_predicate=(content_type,))),
+    ):
+        try:
+            got = impl.construct_where(_CONF_SERVICE, graphs=graphs, **kw)
+        except ServiceIdentityRefused:
+            continue
+        except Exception as e:  # noqa: BLE001
+            _fail(op, f"a service asked for {what}: it must be refused with "
+                      f"ServiceIdentityRefused, got {type(e).__name__}: {e}")
+        _fail(op, f"a service asked for {what} and was answered ({got!r}). A service reads "
+                  f"the rule vocabulary only; anything else is refused before the store is asked")
+    try:
+        mine = impl.construct_where(_CONF_PERSON, graphs=graphs, of_type=(content_type,))
+    except ServiceIdentityRefused as e:
+        _fail(op, f"a person asking for a content type was refused ({e}). The vocabulary "
+                  f"binds a service only")
+    if not isinstance(mine, MeshResult) or mine.outcome not in ("answered", "empty"):
+        _fail(op, f"a person asking for a content type was not answered: got {mine!r}")
 
     def read(what: str, **kw) -> str:
         return _turtle(op, what, impl.construct_where(_CONF_PERSON, graphs=graphs, **kw))

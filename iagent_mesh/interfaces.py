@@ -850,6 +850,15 @@ class MeshOntology(Protocol):
         A rule set is policy and belongs to no person, and the route's one consumer is a service.
         A delegate is refused.
 
+        **AMENDED 2026-12-31, on saf's ruling: a service reads the rule vocabulary only.** An
+        implementation is built with its policy vocabulary, the type and predicate IRIs a service
+        may name. In invincible-agent that is the rule type, ``owl:Ontology`` and the change-class
+        predicate, which ``/policy_rules`` already takes from config. When the initiator is a
+        service, every IRI in ``of_type`` and ``with_predicate`` must be in that vocabulary. Any
+        other raises :class:`ServiceIdentityRefused` before the store is asked, because it would
+        be a content read with nobody behind it. A person's call is unchanged. The service
+        initiator is the calling service as verified, never a name from a request body.
+
         ``graphs`` are full graph IRIs, as ``graph`` is on :meth:`ask`. The caller turns a domain
         into its graphs. **A subject is selected in the same graph as its triples.** A type or
         predicate in graph A selects the subject's triples in A only. Its triples in graph B come
@@ -876,7 +885,8 @@ class MeshOntology(Protocol):
         asked for.
 
         Person or service, the same as :meth:`construct_where`, with the same ``graphs`` and the
-        same ``ValueError`` cases.
+        same ``ValueError`` cases. It takes no vocabulary: it tells a service only whether a named
+        graph holds a triple (saf, 2026-12-31).
 
         | outcome | when | rows | detail |
         |---|---|---|---|
@@ -1761,6 +1771,12 @@ class MeshCatalogue(Protocol):
       answer ``"complete"``.
     - **Outcomes.** ``answered``, ``empty``, ``failed``, ``unreachable``, as everywhere else; each
       method carries its own table.
+
+    **AMENDED 2026-12-31.** :meth:`search` takes ``platforms`` and ``types``, both keyword
+    arguments that default to empty, so every existing caller is unchanged. An implementation
+    whose ``search`` does not take them is not this Protocol, although ``isinstance`` cannot see
+    a signature: the conformance check
+    :func:`~iagent_mesh.conformance.check_mesh_catalogue_search_filters_contract` does.
     """
 
     MODES: tuple[str, ...] = ("complete", "truncated")
@@ -1814,9 +1830,32 @@ class MeshCatalogue(Protocol):
         ``"truncated"`` when the walk hit its cap.
         """
 
-    def search(self, initiator: Initiator, text: str, *, limit: int = 10) -> MeshResult:
+    def search(
+        self,
+        initiator: Initiator,
+        text: str,
+        *,
+        limit: int = 10,
+        platforms: Sequence[str] = (),
+        types: Sequence[str] = (),
+    ) -> MeshResult:
         """Assets matching free text. Rows are :class:`~iagent_mesh.catalogue.CatalogueAsset`, no
         more than ``limit``. ``limit`` from 1 to 100; anything else is a ``ValueError``.
+
+        **AMENDED 2026-12-31, batch 3 of sdk-linux's missing methods: ``platforms`` and
+        ``types``**, the two filters the Engine D wrapper's ``/query_metadata`` route applies.
+        Without them its caller could not move here without changing what its agent finds.
+
+        - ``platforms``: only assets on one of these platforms. A platform is named as the
+          catalogue names it (DataHub takes a bare slug or the platform URN). Empty means every
+          platform.
+        - ``types``: only assets whose ``type`` is one of these, compared without case. Empty
+          means every type. A type the catalogue does not know is ``failed``, with the
+          catalogue's own message as the detail, and never ``empty``: "no such type" is not "no
+          asset of that type".
+
+        Each is a sequence of names. A bare ``str``, a blank name or a name given twice is a
+        ``ValueError``, raised before the catalogue is asked.
 
         | outcome | when | rows | detail |
         |---|---|---|---|
@@ -2206,6 +2245,11 @@ class MeshGraphWriter(Protocol):
 
     **AMENDED A SEVENTH TIME, 2026-12-28.** ``merge_links`` joined, from batch 2 of the same
     table. It reports a number with :attr:`MeshWriteResult.count`.
+
+    **AMENDED AN EIGHTH TIME, 2026-12-31.** ``linked_sources`` joined, from batch 3: a read beside
+    :meth:`has_edges`, for the same reason it sits here (it sees this writer's own writes and
+    withholds nothing). An implementation without it stops passing
+    ``isinstance(x, MeshGraphWriter)``.
     """
 
     def write_edge(
@@ -2250,6 +2294,49 @@ class MeshGraphWriter(Protocol):
         edge matches, ``outcome="empty"`` when none do — never a bare ``bool``, so "determined
         absent" stays distinguishable from "could not determine" the same way every other read in
         this SDK keeps that distinction.
+        """
+
+    def linked_sources(
+        self,
+        initiator: Initiator,
+        *,
+        verb: str,
+        source_labels: Sequence[str],
+        source_key: str,
+        target: NodeMatch,
+    ) -> MeshResult:
+        """How many nodes match ``target``, and the ``source_key`` value of every node carrying
+        all of ``source_labels`` that has a ``verb`` link to one of them. Person or delegate only:
+        ``initiator.require_person_or_delegate("graph.linked_sources")`` refuses a service.
+
+        **ADDED 2026-12-31, batch 3 of sdk-linux's missing methods**, for the notice count and
+        ``notice_mpns`` in ``promotion_stores.py``. Whether a steward's edits can be applied turns
+        on whether the notice exists, so the answer must tell "no such notice" from "a notice
+        with no parts".
+
+        - **Nothing is withheld.** It sits on the writer, beside :meth:`has_edges`: it reads this
+          writer's own writes and leaves nothing out for the caller's grants, because a withheld
+          target would read as a missing one.
+        - **One row, always.** ``{"targets": n, "sources": keys}``. ``targets`` counts the nodes
+          matching ``target``, linked or not, so ``targets == 0`` is the normal answer for "no
+          such target" and is ``answered``, never ``empty``. ``sources`` holds each linked
+          source's ``source_key`` value once, as stored; its order is not part of the contract.
+          A linked source without the property is not listed.
+        - Only links from a source to a matched target count; a source that carries only some of
+          ``source_labels`` does not.
+
+        Raises ``ValueError`` before the store is asked when any of these holds: ``verb`` or
+        ``source_key`` is blank or does not match :data:`LABEL_NAME_PATTERN`; ``source_labels``
+        is empty, a bare ``str``, holds a blank label, holds one twice, or holds one that does
+        not match :data:`LABEL_NAME_PATTERN`; ``target`` is not a :class:`NodeMatch`. It checks
+        ``target``'s labels against :data:`LABEL_NAME_PATTERN` itself too, as
+        :meth:`delete_links` does.
+
+        | outcome | when | rows | detail |
+        |---|---|---|---|
+        | ``answered`` | the store was asked, whether or not a node matches target | exactly one row of ``targets`` and ``sources`` | none |
+        | ``failed`` | the store was asked and raised or answered with an error | none | required |
+        | ``unreachable`` | the store could not be asked | none | required |
         """
 
     def edge_payloads(

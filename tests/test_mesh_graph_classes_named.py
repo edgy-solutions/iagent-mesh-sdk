@@ -436,6 +436,11 @@ class _Writer:
         self._gate(initiator, "graph.merge_links")
         return MeshWriteResult.written(count=0)
 
+    # added 2026-12-31, batch 3
+    def linked_sources(self, initiator, *, verb, source_labels, source_key, target):
+        self._gate(initiator, "graph.linked_sources")
+        return MeshResult.answered([{"targets": 0, "sources": ()}])
+
 
 _WRITES = {
     "write_edge": lambda w, i: w.write_edge(i, identity=_ID),
@@ -455,6 +460,9 @@ _WRITES = {
         target=NodeMatch(labels=("L",), equals={"id": "2"})),
     "merge_links": lambda w, i: w.merge_links(
         i, verb="V", source_labels=("L",), source_key={"k": "x"},
+        target=NodeMatch(labels=("L",), equals={"id": "2"})),
+    "linked_sources": lambda w, i: w.linked_sources(
+        i, verb="V", source_labels=("L",), source_key="k",
         target=NodeMatch(labels=("L",), equals={"id": "2"})),
 }
 

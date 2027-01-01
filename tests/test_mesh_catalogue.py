@@ -26,6 +26,7 @@ from iagent_mesh.conformance import (
     check_mesh_catalogue_entitlement_contract,
     check_mesh_catalogue_identity_contract,
     check_mesh_catalogue_lineage_edges_contract,
+    check_mesh_catalogue_search_filters_contract,
     check_mesh_catalogue_truncation_contract,
 )
 from iagent_mesh.interfaces import (
@@ -91,9 +92,14 @@ class FakeCatalogue:
         }
         self.assets = [
             (CatalogueAsset(urn="urn:a:1", type="dataset", label="alpha one"), frozenset({"alice"})),
-            (CatalogueAsset(urn="urn:a:2", type="dataset", label="alpha two"), frozenset({"alice"})),
+            (CatalogueAsset(urn="urn:a:2", type="dashboard", label="alpha two"), frozenset({"alice"})),
             (CatalogueAsset(urn="urn:a:3", type="dataset", label="beta"), frozenset({"alice"})),
+            (CatalogueAsset(urn="urn:a:4", type="dataset", label="alpha four"), frozenset({"alice"})),
         ]
+        # the asset row carries no platform; the store knows each one's
+        self.platform_of = {"urn:a:1": "warehouse", "urn:a:2": "bi", "urn:a:3": "warehouse",
+                            "urn:a:4": "bi"}
+        self.known_types = ("DATASET", "DASHBOARD", "CHART")
         self.edges = [
             (LineageEdge(upstream=A, downstream=B), frozenset({"alice"})),
             (LineageEdge(upstream=B, downstream=C), frozenset({"alice"})),  # C is never asked
@@ -122,6 +128,19 @@ class FakeCatalogue:
     def _edge_ok(self, edge: LineageEdge, asked: set) -> bool:
         return edge.upstream in asked and edge.downstream in asked
 
+    def _on(self, asset: CatalogueAsset, platforms) -> bool:
+        return not platforms or self.platform_of[asset.urn] in platforms
+
+    def _of(self, asset: CatalogueAsset, types) -> bool:
+        return not types or asset.type.casefold() in {t.casefold() for t in types}
+
+    def _unknown_type(self, types) -> MeshResult | None:
+        bad = [t for t in types if t.upper() not in self.known_types]
+        if bad:
+            return MeshResult.failed(f"the catalogue rejected the query: {bad[0]!r} is not an "
+                                     f"entity type here. Valid types: {', '.join(self.known_types)}")
+        return None
+
     # ── shared ──
     def _finish(self, op, initiator, items, limit=None) -> MeshResult:
         visible = [r for r, subs in items if self._visible(initiator, subs)]
@@ -148,11 +167,15 @@ class FakeCatalogue:
         items = [(n, s) for n, s in self.nodes.get(urn, []) if not platforms or n.platform in platforms]
         return self._finish("lineage_by_platform", initiator, items)
 
-    def search(self, initiator, text, *, limit=10):
+    def search(self, initiator, text, *, limit=10, platforms=(), types=()):
         self._gate(initiator, "search")
         if not 1 <= limit <= 100:
             raise ValueError("limit")
-        items = [(a, s) for a, s in self.assets if text.lower() in a.label.lower()]
+        refused = self._unknown_type(types)
+        if refused is not None:
+            return refused
+        items = [(a, s) for a, s in self.assets if text.lower() in a.label.lower()
+                 and self._on(a, platforms) and self._of(a, types)]
         return self._finish("search", initiator, items, limit)
 
     def tools_for(self, initiator, class_uri):
@@ -197,11 +220,24 @@ def run_identity(store, ops=OPS):
         )
 
 
+def run_search_filters(store):
+    check_mesh_catalogue_search_filters_contract(
+        call_all=lambda: store.search(ALICE, "alpha"),
+        call_on_platforms=lambda: store.search(ALICE, "alpha", platforms=("bi",)),
+        on_platforms_urns={"urn:a:2", "urn:a:4"},
+        call_of_types=lambda: store.search(ALICE, "alpha", types=("DATASET",)),
+        of_types_urns={"urn:a:1", "urn:a:4"},
+        types=("DATASET",),
+        call_unknown_type=lambda: store.search(ALICE, "alpha", types=("NOT_A_TYPE",)),
+    )
+
+
 def run_all(store):
     run_entitlement(store)
     run_lineage(store)
     run_truncation(store)
     run_identity(store)
+    run_search_filters(store)
 
 
 # ── the reference passes ────────────────────────────────────────────────────────────────────────
@@ -403,7 +439,7 @@ ROWS = {
     "resolve_instance": [{"instance_id": "i", "class_uri": "c", "label": "l", "score": 0.9}],
     "lineage_edges": [{"upstream": A, "downstream": B}],
     "lineage_by_platform": [{"urn": "u", "degree": 1}],
-    "search": [{"urn": "u", "type": "t", "label": "l"}],
+    "search": [{"urn": "u", "type": "dataset", "label": "l"}],
     "tools_for": [{"urn": "u", "name": "n"}],
 }
 CALLS = {
@@ -412,7 +448,9 @@ CALLS = {
     "lineage_edges": (lambda c, who: c.lineage_edges(who, (A, B)), {"urns": [A, B]}),
     "lineage_by_platform": (lambda c, who: c.lineage_by_platform(who, D, platforms=("s3",)),
                             {"urn": D, "platforms": ["s3"]}),
-    "search": (lambda c, who: c.search(who, "alpha", limit=5), {"text": "alpha", "limit": 5}),
+    "search": (lambda c, who: c.search(who, "alpha", limit=5, platforms=("bi",),
+                                       types=("DATASET",)),
+               {"text": "alpha", "limit": 5, "platforms": ["bi"], "types": ["DATASET"]}),
     "tools_for": (lambda c, who: c.tools_for(who, "urn:class:Order"), {"class_uri": "urn:class:Order"}),
 }
 
@@ -571,3 +609,80 @@ def test_the_client_passes_every_arm_against_the_reference_served_over_http():
 
     client, _ = _client(serve)
     run_all(client)
+
+
+# ── search's platforms and types, added 2026-12-31 (batch 3 of sdk-linux's missing methods) ──
+
+
+class IgnoresPlatforms(FakeCatalogue):
+    def _on(self, asset, platforms):
+        return True
+
+
+class IgnoresTypes(FakeCatalogue):
+    def _of(self, asset, types):
+        return True
+
+
+class TypesKeepTheirCase(FakeCatalogue):
+    def _of(self, asset, types):
+        return not types or asset.type in types
+
+
+class UnknownTypeIsEmpty(FakeCatalogue):
+    def _unknown_type(self, types):
+        return MeshResult.empty() if super()._unknown_type(types) is not None else None
+
+
+class UnknownTypeRaises(FakeCatalogue):
+    def _unknown_type(self, types):
+        if super()._unknown_type(types) is not None:
+            raise ValueError("not a type")
+        return None
+
+
+@pytest.mark.parametrize("defect, match", [
+    (IgnoresPlatforms, "filtered by platforms it answered"),
+    (IgnoresTypes, "filtered by types it answered"),
+    (TypesKeepTheirCase, "the search filtered by types: outcome='empty'"),
+    (UnknownTypeIsEmpty, "a type the catalogue does not know: outcome='empty'"),
+    (UnknownTypeRaises, "a type the catalogue does not know raised ValueError"),
+])
+def test_the_search_filters_arm_fails_a_catalogue_with_its_defect(defect, match):
+    with pytest.raises(ConformanceFailure, match=match):
+        run_search_filters(defect())
+
+
+def test_the_search_filters_arm_refuses_a_fixture_that_cannot_tell_a_filter_from_none():
+    store = FakeCatalogue()
+    with pytest.raises(ConformanceFailure, match="the fixture is unsound: on_platforms_urns"):
+        check_mesh_catalogue_search_filters_contract(
+            call_all=lambda: store.search(ALICE, "alpha"),
+            call_on_platforms=lambda: store.search(ALICE, "alpha"),
+            on_platforms_urns={"urn:a:1", "urn:a:2", "urn:a:4"},
+            call_of_types=lambda: store.search(ALICE, "alpha", types=("DATASET",)),
+            of_types_urns={"urn:a:1", "urn:a:4"},
+            types=("DATASET",),
+            call_unknown_type=lambda: store.search(ALICE, "alpha", types=("NOT_A_TYPE",)),
+        )
+
+
+@pytest.mark.parametrize("kw", [
+    {"platforms": "bi"}, {"types": "DATASET"}, {"platforms": ("bi", " ")},
+    {"types": ("DATASET", "DATASET")}, {"types": (None,)},
+])
+def test_the_client_refuses_a_bad_filter_before_anything_is_sent(kw):
+    client, seen = _client(_ok("search"))
+    with pytest.raises(ValueError):
+        client.search(ALICE, "x", **kw)
+    assert seen == []
+
+
+def test_the_client_fails_an_asset_whose_type_was_not_asked_for():
+    rows = [{"urn": "u1", "type": "dataset", "label": "l"},
+            {"urn": "u2", "type": "chart", "label": "l"}]
+    client, _ = _client(_ok("search", rows=rows))
+    got = client.search(ALICE, "x", types=("DATASET", "DASHBOARD"))
+    assert got.outcome == "failed" and "'chart'" in got.detail
+    client, _ = _client(_ok("search", rows=rows))
+    assert client.search(ALICE, "x").outcome == "answered"

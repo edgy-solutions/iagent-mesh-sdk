@@ -497,6 +497,13 @@ selected in the same graph as its triples: a type in graph A brings back its tri
 `ValueError` before any read: `graphs` empty, `of_type` and `with_predicate` both empty, any of the
 three a bare `str`, or a blank IRI. Rows are Turtle text with term types intact, as for `construct`.
 
+**A service reads the rule vocabulary only** (saf, 2026-12-31). An implementation is built with its
+policy vocabulary, the type and predicate IRIs a service may name; in invincible-agent, the rule
+type, `owl:Ontology` and the change-class predicate, from config. When the initiator is a service,
+every IRI in `of_type` and `with_predicate` must be in it, or the call raises
+`ServiceIdentityRefused` before the store is asked. A person's call is unchanged. The service
+initiator is the calling service as verified, never a name from a request body.
+
 | outcome | when | rows | detail |
 | --- | --- | --- | --- |
 | `answered` | one or more triples are selected | one or more, Turtle text | none |
@@ -505,7 +512,8 @@ three a bare `str`, or a blank IRI. Rows are Turtle text with term types intact,
 | `unreachable` | the store could not be asked | none | required |
 
 `holds_triples` serves the same route: it tells a graph that is missing or empty from one that holds
-no rules of the kind asked for. Same caller rule, same `graphs`, same `ValueError` cases.
+no rules of the kind asked for. Same caller rule, same `graphs`, same `ValueError` cases. It takes no
+vocabulary: it tells a service only whether a named graph holds a triple.
 
 | outcome | when | rows | detail |
 | --- | --- | --- | --- |
@@ -524,7 +532,8 @@ raises.
 | `answered` | the store responded | exactly one acknowledgement row, `{"answers": True}` | none |
 | `unreachable` | it did not, for any reason | none | required |
 
-Conformance: `check_ontology_construct_where_contract`, `check_ontology_holds_triples_contract`, and
+Conformance: `check_ontology_construct_where_contract` (its `service_vocabulary` is the
+implementation's, and its `content_type` a type outside it), `check_ontology_holds_triples_contract`, and
 `check_store_answers_contract(answering, silent)`, which serves any protocol's `store_answers`.
 
 #### Worked example, the one store actually in production (surveyed 2026-10-07)
@@ -999,7 +1008,7 @@ repo's work. Every URN is opaque: carried and compared, never parsed.
 | `resolve_instance(initiator, identifier, *, query="")` | `CatalogueInstance` rows: instances an identifier-shaped token may name (was `/resolve_instance`) |
 | `lineage_edges(initiator, urns)` | `LineageEdge` rows: direct edges between the given URNs only (was `/lineage_edges`) |
 | `lineage_by_platform(initiator, urn, *, platforms=())` | `LineageNode` rows: upstream nodes of `urn`, optionally only on `platforms` (was `/lineage_by_platform`) |
-| `search(initiator, text, *, limit=10)` | `CatalogueAsset` rows, at most `limit` (1 to 100, else `ValueError`) (was `/query_metadata`) |
+| `search(initiator, text, *, limit=10, platforms=(), types=())` | `CatalogueAsset` rows, at most `limit` (1 to 100, else `ValueError`), only on `platforms` and only of `types` when given (was `/query_metadata`; filters added 2026-12-31) |
 | `tools_for(initiator, class_uri)` | `CatalogueTool` rows: registered tools serving an ontology class (was `/find_tools`) |
 
 The rules, each an obligation on the implementation:
@@ -1077,9 +1086,16 @@ that was not sent, and a `search` that returns more rows than `limit`.
 migrate, and a route still answering the old shape cannot be mistaken for one that answers a
 `MeshResult`.
 
+**`search`'s filters, added 2026-12-31.** `platforms` are named as the catalogue names them
+(DataHub takes a slug or the platform URN); `types` are compared without case. Either one empty
+means no filter. A type the catalogue does not know is `failed`, with the catalogue's own message
+as the detail, never `empty`. A bare `str`, a blank name or a name given twice is a `ValueError`
+before the catalogue is asked. The remote client sends both on the wire and fails an answer that
+holds an asset of a type it did not ask for.
+
 Conformance: `check_mesh_catalogue_entitlement_contract` (run once per method),
-`check_mesh_catalogue_lineage_edges_contract`, `check_mesh_catalogue_truncation_contract` and
-`check_mesh_catalogue_identity_contract`.
+`check_mesh_catalogue_lineage_edges_contract`, `check_mesh_catalogue_truncation_contract`,
+`check_mesh_catalogue_search_filters_contract` and `check_mesh_catalogue_identity_contract`.
 
 ### `MeshCatalogueWriter` — a catalogue write for a tool's properties, added 2026-12-22
 
@@ -1197,7 +1213,7 @@ constant a reader re-derives to compare against.
 
 | Protocol | Operation(s) | Notes |
 | --- | --- | --- |
-| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `edge_payloads(initiator, *, identity_filter, fields)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)`; `write_record(initiator, *, label, id, properties, on_create={}, links=(), sequence)`; `update_records(initiator, *, label, equals, set={}, append={}, only_if_absent=(), only_if_present=(), sequence)`; `delete_node_if_unlinked(initiator, *, label, id)`; `delete_links(initiator, *, verb, source, target)`; `merge_links(initiator, *, verb, source_labels, source_key, target, properties={})` | **Amended seven times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open; `edge_payloads` joined 2026-12-22; the four record writes joined 2026-12-28; `merge_links` joined the same day, in batch 2. |
+| `MeshGraphWriter` | `write_edge(initiator, *, identity, payload={})`; `delete_edges(initiator, *, identity_filter)`; `has_edges(initiator, *, identity_filter)`; `edge_payloads(initiator, *, identity_filter, fields)`; `write_node(initiator, *, label, id, payload={})`; `has_node(initiator, *, label, id)`; `delete_node(initiator, *, label, id)`; `write_record(initiator, *, label, id, properties, on_create={}, links=(), sequence)`; `update_records(initiator, *, label, equals, set={}, append={}, only_if_absent=(), only_if_present=(), sequence)`; `delete_node_if_unlinked(initiator, *, label, id)`; `delete_links(initiator, *, verb, source, target)`; `merge_links(initiator, *, verb, source_labels, source_key, target, properties={})`; `linked_sources(initiator, *, verb, source_labels, source_key, target)` | **Amended eight times.** `write_edge`/`delete_edges` ruled 2026-09-29 (see below); `has_edges` joined 2026-09-30; `write_node` opened v0.9.6 scope 2026-10-01; `has_node`/`delete_node` opened v0.9.7 scope the same day, the read/cleanup halves `write_node`'s own docstring left open; `edge_payloads` joined 2026-12-22; the four record writes joined 2026-12-28; `merge_links` joined the same day, in batch 2; `linked_sources` joined 2026-12-31, in batch 3. |
 | `MeshVectorsWriter` | `write(initiator, *, collection, id, text, domains=(), vector_required=True)`; `write_with_payload(initiator, *, collection, id, text, payload, domains=(), vector_required=True)`; `relocate(initiator, *, collection, id, vector)`; `delete(initiator, *, collection, id)`; `has(initiator, *, collection, id)` | **Two methods on purpose for `write`/`relocate`.** `write` embeds `text` via the injected `Embedder`; `relocate` takes a precomputed vector for migration/backfill only. One method accepting either would make "supply your own vector" a normal-looking parameter on the everyday path. `write_with_payload` joined 2026-12-14: it stores a payload with the object, and each write replaces the whole object. `delete` joined 2026-09-30; `has` joined 2026-10-07, opening v0.9.9 scope, giving this Protocol write/has/delete parity with `MeshGraphWriter`'s trio **in shape**, not in name — see `MeshVectorsWriter`'s own docstring for why it keeps `has` rather than adopting `has_node`'s `_node` suffix: it has no node/edge distinction on the same class to disambiguate against. |
 | `MeshOntologyWriter` | `upsert(initiator, *, graph, iri, triples)`; `append(initiator, *, graph, iri, triples)`; `replace_properties(initiator, *, graph, iri, predicates, triples)` | `graph` is **required**, never optional — the read side's optional `graph` can mean "anywhere within scope"; a write choosing "anywhere" is the unscoped-default-graph defect this Protocol exists to make unrepresentable. `append` and `replace_properties` joined 2026-12-18. |
 | `MeshCatalogueWriter` | `write_tool(initiator, *, urn, description="", properties={})` | Joined 2026-12-22. Upsert by URN; a second write **replaces** the description and the whole property map, never merges. Person or delegate only. |
@@ -1402,6 +1418,29 @@ checked in the method. The docstring lists the other `ValueError` cases.
 
 Conformance: `check_graph_writer_merge_links_contract(writer=..., read_incoming=...)`, where
 `read_incoming(label, id)` reads back the links into a node on the implementer's store.
+
+#### `linked_sources`, joined 2026-12-31
+
+Batch 3, for the notice count and `notice_mpns` (`promotion_stores.py`), which must tell "no such
+notice" from "a notice with no parts". `linked_sources(initiator, *, verb, source_labels,
+source_key, target)`: count the nodes matching `target` (a `NodeMatch`), linked or not, and list the
+distinct `source_key` values of the nodes that carry every one of `source_labels` and have a `verb`
+link to one of them. A person or a delegate; a service raises `ServiceIdentityRefused`. Nothing is
+withheld.
+
+The answer is always one row, `{"targets": n, "sources": keys}`. `targets=0` is a normal answer,
+not `empty`. `sources` lists each value once, in no set order; a source without the key is not
+listed. `verb`, `source_key` and every source label must match `LABEL_NAME_PATTERN`, and the
+method checks the target's labels itself. The docstring lists the other `ValueError` cases.
+
+| outcome | when | rows | detail |
+|---|---|---|---|
+| ``answered`` | the store was asked, whether or not a node matches target | exactly one row of ``targets`` and ``sources`` | none |
+| ``failed`` | the store was asked and raised or answered with an error | none | required |
+| ``unreachable`` | the store could not be asked | none | required |
+
+Conformance: `check_graph_writer_linked_sources_contract(writer=...)`. It writes its own nodes and
+links through `write_record` and `merge_links`, so it needs no read-back.
 
 #### Worked examples, the store actually in production (surveyed 2026-10-07)
 
@@ -2101,6 +2140,7 @@ from iagent_mesh.conformance import (
     check_mesh_data_entitlement_contract, check_mesh_data_size_gate_contract,
     check_mesh_catalogue_entitlement_contract, check_mesh_catalogue_lineage_edges_contract,
     check_mesh_catalogue_truncation_contract, check_mesh_catalogue_identity_contract,
+    check_mesh_catalogue_search_filters_contract,
 )
 from iagent_mesh.catalogue import (
     CatalogueInstance, LineageEdge, LineageNode, CatalogueAsset, CatalogueTool,

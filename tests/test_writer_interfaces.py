@@ -140,7 +140,8 @@ def test_MeshGraphWriter_declares_write_and_delete_as_the_write_half():
     packet, on the architect's own order. AMENDED AGAIN 2026-12-22: `edge_payloads` joined as a new
     method, the registrar's read-back of the edge it has just written. AMENDED AGAIN 2026-12-28:
     `write_record`, `update_records`, `delete_node_if_unlinked` and `delete_links` joined, batch 1
-    of sdk-linux's table of raw writes with no SDK method."""
+    of sdk-linux's table of raw writes with no SDK method. AMENDED AGAIN 2026-12-31:
+    `linked_sources` joined, batch 3, the read behind the notice count and `notice_mpns`."""
     assert {n for n in dir(MeshGraphWriter) if not n.startswith("_")} == {
         "write_edge", "delete_edges", "has_edges", "write_node", "has_node", "delete_node",
         "edge_payloads",
@@ -148,6 +149,8 @@ def test_MeshGraphWriter_declares_write_and_delete_as_the_write_half():
         "write_record", "update_records", "delete_node_if_unlinked", "delete_links",
         # ADDED 2026-12-28, batch 2
         "merge_links",
+        # ADDED 2026-12-31, batch 3
+        "linked_sources",
     }
 
 
