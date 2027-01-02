@@ -183,6 +183,7 @@ OUTCOMES = ("answered", "empty", "failed", "unreachable")
 | `outcome` | one of the four above |
 | `rows` | `tuple[T, ...]` — non-empty iff `answered`; empty otherwise (enforced) |
 | `mode` | *How* it was answered, where a mode exists (`"hybrid"`/`"bm25"` for vectors); `None` where the interface declares none |
+| `completeness` | `"complete"`, `"truncated"` or `"unknown"` (default): whether the reply is all the read could find. Added 2026-12-31; see below |
 | `detail` | Why, for a failure. **Required** on `failed` and `unreachable` |
 
 The model validates state coherence at construction, so these are
@@ -191,6 +192,8 @@ unrepresentable:
 - `answered` with no rows — *that is `empty`*
 - a non-`answered` result carrying rows — *the silent-fallback shape*
 - `failed`/`unreachable` with no `detail` — *a failure that cannot say why*
+- `failed`/`unreachable` with a `completeness` other than `"unknown"` — *a failure found
+  nothing to be complete or cut short*
 
 `mode` must arrive already normalised (lowercase, stripped). A non-normalised
 spelling is **refused rather than corrected**: silently rewriting `"BM25"` into
@@ -217,6 +220,48 @@ Or, when a failure should propagate:
 rows = r.require("verbs_for")   # () on `empty`; raises ResultNotAnswered on a FAILURE
 ```
 
+### A read that stopped at its bound: `completeness`, added 2026-12-31
+
+Added at saf's request, for the passage search's round limit, the lineage read's scroll
+cap and any other read with a bound. A read that stops at its bound before the store
+is exhausted used to give the same value as one that found everything.
+
+| `completeness` | Meaning |
+| --- | --- |
+| `"complete"` | The read ran to the end. `answered` with rows, or `empty`, means what it says. |
+| `"truncated"` | The read stopped at its bound. The rows, which may be none, are what it found first, and there may be more. Applies to `answered` and `empty` alike. |
+| `"unknown"` | The provider has not said. **The default, and never read as complete.** |
+
+These are the values and the default of the enumeration envelope's `completeness`, so one rule covers both.
+`failed` and `unreachable` stay as they are, with `completeness` left at `"unknown"`, which is enforced.
+A cut-short read is a reply, not a failure.
+
+**The marker says only that the list may be short. It never says why:**
+- Rows withheld from this initiator, rows that cannot be served and a plain bound all give `"truncated"`, the same value.
+- Nothing goes beside it: no count, no ids and no cause.
+- The provider sets it from its own bound, never from `len(rows) < limit`.
+
+A caller reads it through `r.may_be_short`:
+- `may_be_short` is True unless the provider said `"complete"`.
+- It raises `ResultNotAnswered` on a failure, because a failure is not a short list.
+- A cut-short `empty` never becomes "Nothing was found". The reply says that nothing was found in what could be searched, and that the list may not be complete.
+- A cut-short `answered` shows its rows with the same note. The wording is the caller's.
+
+```python
+r = a_bounded_read(who)
+if r.answered_ok and r.may_be_short:
+    note = "This list may not be complete."
+```
+
+An implementation with a bound proves it with
+`check_result_completeness_contract(op=..., stopped_empty=..., stopped_short=..., ran_to_end=..., stopped_on_withheld=..., stopped_on_bound=...)`.
+Each argument is a read arranged against its fixture:
+- The two reads that stop must say `"truncated"`, and carry no `detail`.
+- The read that runs to the end must say `"complete"`.
+- A read stopped by withheld rows and one stopped by the bound alone must match, byte for byte, in every field but `rows` and `outcome`.
+
+`MeshCatalogue`'s `mode` of `"truncated"` predates this field and is unchanged.
+
 ### `if result:` raises — on purpose
 
 ```python
@@ -232,8 +277,8 @@ can see *which* question is being asked.
 ### Constructors (implementer-facing, but they document the states)
 
 ```python
-MeshResult.answered(rows, mode=None)
-MeshResult.empty(mode=None)
+MeshResult.answered(rows, mode=None, completeness="unknown")
+MeshResult.empty(mode=None, completeness="unknown")
 MeshResult.failed(detail, mode=None)
 MeshResult.unreachable(detail)
 ```

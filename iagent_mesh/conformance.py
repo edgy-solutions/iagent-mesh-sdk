@@ -134,6 +134,7 @@ __all__ = [
     "check_store_answers_contract",
     "check_graph_writer_linked_sources_contract",
     "check_mesh_catalogue_search_filters_contract",
+    "check_result_completeness_contract",
 ]
 
 
@@ -6004,3 +6005,74 @@ def check_store_answers_contract(answering: Any, silent: Any) -> None:
     _outcome(op, "a store that does not answer", down, "unreachable")
     if not down.detail:
         _fail(op, "unreachable carries no detail")
+
+
+def check_result_completeness_contract(
+    *,
+    op: str,
+    stopped_empty: Callable[[], MeshResult],
+    stopped_short: Callable[[], MeshResult],
+    ran_to_end: Callable[[], MeshResult],
+    stopped_on_withheld: Callable[[], MeshResult],
+    stopped_on_bound: Callable[[], MeshResult],
+) -> None:
+    """Proves a bounded read says when it was cut short, and says nothing else about it. ``op``
+    names the method. Each argument is a read the implementer arranges against its fixture:
+
+    - ``stopped_empty``: the read reaches its bound before anything readable, so it must be
+      ``empty`` with completeness ``"truncated"``. This arm also kills a provider that works the
+      marker out from ``len(rows) < limit``: no rows is under every limit.
+    - ``stopped_short``: the read reaches its bound after finding some rows, so it must be
+      ``answered`` with ``"truncated"``.
+    - ``ran_to_end``: the store is exhausted within the bound, so it must be ``answered`` or
+      ``empty`` with ``"complete"``. A provider that never says ``"complete"`` makes the marker
+      carry nothing.
+    - ``stopped_on_withheld`` and ``stopped_on_bound``: both reach the bound, the first because
+      rows withheld from this initiator were ranked ahead, the second with nothing withheld.
+      Both must be ``"truncated"``, and every field but ``rows`` and ``outcome`` must be the
+      same, byte for byte: the marker never says why.
+
+    A cut-short reply carries no ``detail``: a count, ids or a cause written there would be the
+    leak the marker's single value exists to avoid.
+
+    Added 2026-12-31 at saf's request. The default, ``"unknown"``, is the type's and is pinned
+    in the type's own tests, so a provider cannot pass this check by leaving the field alone.
+    """
+    where = f"completeness.{op}"
+    fields = sorted(set(MeshResult.model_fields) - {"rows", "outcome"})
+
+    def _stopped(label: str, r: MeshResult, outcomes: tuple[str, ...]) -> MeshResult:
+        if r.outcome not in outcomes:
+            _fail(where, f"the fixture is unsound: the read {label} got outcome={r.outcome!r}, "
+                         f"not {' or '.join(repr(o) for o in outcomes)}")
+        if r.completeness == "complete":
+            _fail(where, f"served the read {label} as complete: it stopped at its bound and "
+                         f"there may be more")
+        if r.completeness != "truncated":
+            _fail(where, f"the read {label} carried completeness {r.completeness!r}, not "
+                         f"'truncated'")
+        if r.detail is not None:
+            _fail(where, f"the read {label} carried detail {r.detail!r}: a cut-short reply says "
+                         f"only that the list may be short, with no count, ids or cause")
+        return r
+
+    _stopped("that stopped before anything readable", stopped_empty(), ("empty",))
+    _stopped("that stopped after finding rows", stopped_short(), ("answered",))
+
+    whole = ran_to_end()
+    if not whole.answered_ok:
+        _fail(where, f"the fixture is unsound: the read that runs to the end got "
+                     f"outcome={whole.outcome!r}, not 'answered' or 'empty'")
+    if whole.completeness != "complete":
+        _fail(where, f"a read that ran to the end carried completeness {whole.completeness!r}, "
+                     f"not 'complete'")
+
+    withheld = _stopped("that stopped on withheld rows", stopped_on_withheld(),
+                        ("answered", "empty"))
+    bound = _stopped("that stopped on its bound alone", stopped_on_bound(), ("answered", "empty"))
+    a = withheld.model_dump_json(include=set(fields))
+    b = bound.model_dump_json(include=set(fields))
+    if a != b:
+        _fail(where, f"the marker differs by cause: stopped on withheld rows gave {a}, stopped on "
+                     f"the bound alone gave {b}. Withheld rows and a plain bound must look the "
+                     f"same, or the marker tells the person what they may not read")

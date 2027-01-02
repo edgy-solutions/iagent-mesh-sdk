@@ -6,6 +6,19 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+- `MeshResult.completeness`, at saf's request: `"complete"`, `"truncated"` or `"unknown"`, the default.
+  It says whether a reply is all a bounded read could find.
+  `"truncated"` applies to `answered` and `empty` alike, and never says why the read stopped.
+  `failed` and `unreachable` keep `"unknown"`.
+  `MeshResult.may_be_short` is True unless the provider said `"complete"`.
+  `answered()` and `empty()` take `completeness`.
+  Every existing result reads as `"unknown"`, so nothing changes until a provider says more.
+- `check_result_completeness_contract`, the check for a provider with a bound.
+  The reads that stop must say `"truncated"` with no detail, and a read that runs to the end must say `"complete"`.
+  A read stopped by withheld rows must match one stopped by the bound alone in every field but rows and outcome.
+
 ## 0.9.38 — released 2026-12-31
 
 ### Added
