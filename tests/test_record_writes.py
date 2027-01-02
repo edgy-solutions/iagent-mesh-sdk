@@ -589,6 +589,18 @@ class ReplacesTheTarget(Writer):
         return out
 
 
+class StampsTheClear(Writer):
+    """Clears what it is told, and also records on the target which names it cleared."""
+
+    def write_record(self, initiator, *, links=(), **kw):
+        out = super().write_record(initiator, links=links, **kw)
+        for l in links:
+            if l.target_clear:
+                node = self.s.nodes[self.s._target(l.target_label, l.target_key)]
+                node["cleared"] = list(l.target_clear)
+        return out
+
+
 class EmptyTupleClears(Writer):
     """Takes an empty tuple in target_properties for a clear."""
 
@@ -661,6 +673,7 @@ class WatermarkOnNoMatch(Writer):
     (MovesOnRefusal, 0, "the next write must carry 3"),
     (IgnoresTargetClear, 0, "must be absent from the target afterwards; 'tag' reads 'set'"),
     (ReplacesTheTarget, 0, "a clear must change nothing else on the target"),
+    (StampsTheClear, 0, "a clear must change nothing else on the target"),
     (EmptyTupleClears, 0, "must be stored as an empty list, not taken for a clear"),
     (FailsOnAnAbsentClear, 0, "'never', which the target never had: outcome='failed'"),
     (AllowsSetAndClear, 0, "one setting what the other clears: must raise ValueError"),
