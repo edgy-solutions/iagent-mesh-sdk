@@ -1056,6 +1056,15 @@ repo's work. Every URN is opaque: carried and compared, never parsed.
 | `search(initiator, text, *, limit=10, platforms=(), types=())` | `CatalogueAsset` rows, at most `limit` (1 to 100, else `ValueError`), only on `platforms` and only of `types` when given (was `/query_metadata`; filters added 2026-12-31) |
 | `tools_for(initiator, class_uri)` | `CatalogueTool` rows: registered tools serving an ontology class (was `/find_tools`) |
 
+**A search row names every owner, added 2027-01-01.** `CatalogueAsset.owners` is every owner of the
+asset, in the order the catalogue gives them, and `owner` stays as the first of them, so a reader of
+`owner` is unchanged:
+- Given `owners` and no `owner`, `owner` is `owners[0]`.
+- An `owner` that is not `owners[0]` is refused, as is a blank or repeated name. The client fails a
+  reply holding such a row.
+- A row with `owner` and no `owners` comes from a producer that named only the first. Its `owners`
+  stays `()` and is never filled from `owner`, since one owner is not known to be all of them.
+
 The rules, each an obligation on the implementation:
 
 - **Identity.** Every method takes `initiator` first and calls `Initiator.require_person`, the rule

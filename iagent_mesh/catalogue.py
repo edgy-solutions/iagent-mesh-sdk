@@ -17,7 +17,7 @@ cannot be mistaken for one that answers a ``MeshResult``.
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
 import httpx
@@ -100,12 +100,27 @@ class LineageNode(_Row):
 
 
 class CatalogueAsset(_Row):
-    """One search hit. The fields are those of the Engine D wrapper's ``MatchedAsset``."""
+    """One search hit. The fields are those of the Engine D wrapper's ``MatchedAsset``, plus
+    ``owners``.
+
+    **OWNERS, ADDED 2027-01-01, at sdk-linux's request.** ``owners`` is every owner of the asset,
+    in the order the catalogue gives them. ``owner`` stays as the first of them, so a reader of
+    ``owner`` is unchanged:
+    - given ``owners`` and no ``owner``, ``owner`` is ``owners[0]``;
+    - an ``owner`` that is not ``owners[0]`` is refused;
+    - so is a blank or repeated owner.
+    A row with ``owner`` and no ``owners`` comes from a producer that named only the first, and
+    ``owners`` is then ``()``: it is never filled from ``owner``, since one owner is not known to
+    be all of them.
+    """
 
     urn: str
     type: str
     label: str
     owner: Optional[str] = None
+    """The first of :attr:`owners` when they are given."""
+    owners: tuple[str, ...] = ()
+    """Every owner, in the catalogue's order. ``()`` when the producer did not give them."""
     last_updated: Optional[str] = None
     description: Optional[str] = None
     tags: tuple[str, ...] = ()
@@ -115,6 +130,26 @@ class CatalogueAsset(_Row):
     open_url: Optional[str] = None
 
     _urn_set = field_validator("urn")(_non_blank)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _owner_is_the_first_owner(cls, data: Any) -> Any:
+        if isinstance(data, Mapping):
+            owners = data.get("owners")
+            if isinstance(owners, (list, tuple)) and owners and data.get("owner") is None:
+                data = {**data, "owner": owners[0]}
+        return data
+
+    @model_validator(mode="after")
+    def _owners_are_coherent(self) -> "CatalogueAsset":
+        for name in self.owners:
+            if not name.strip():
+                raise ValueError(f"owners holds a blank name: {self.owners!r}")
+        if len(set(self.owners)) != len(self.owners):
+            raise ValueError(f"owners repeats a name: {self.owners!r}")
+        if self.owners and self.owner != self.owners[0]:
+            raise ValueError(f"owner {self.owner!r} is not the first of owners {self.owners!r}")
+        return self
 
 
 class CatalogueTool(_Row):

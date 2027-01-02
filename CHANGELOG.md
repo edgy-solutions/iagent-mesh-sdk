@@ -18,6 +18,10 @@ version field — it stays at the value it forked from until a release ceremony 
 - `check_result_completeness_contract`, the check for a provider with a bound.
   The reads that stop must say `"truncated"` with no detail, and a read that runs to the end must say `"complete"`.
   A read stopped by withheld rows must match one stopped by the bound alone in every field but rows and outcome.
+- `CatalogueAsset.owners`, at sdk-linux's request: every owner of a search row, in the catalogue's order.
+  `owner` stays as the first of them: it is filled from `owners[0]` when not given, and refused when it differs.
+  A blank or repeated owner is refused.
+  A row with `owner` and no `owners` keeps `owners == ()`.
 
 ## 0.9.38 — released 2026-12-31
 
