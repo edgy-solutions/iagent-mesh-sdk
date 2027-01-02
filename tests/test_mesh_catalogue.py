@@ -414,6 +414,10 @@ def test_the_method_set_is_the_five_the_2026_12_18_ruling_named():
     lambda: LineageNode(urn="", degree=1),
     lambda: LineageNode(urn="u", degree=0),
     lambda: CatalogueAsset(urn=" ", type="t", label="l"),
+    lambda: CatalogueAsset(urn="u", type="t", label="l", owner="bob", owners=("alice", "bob")),
+    lambda: CatalogueAsset(urn="u", type="t", label="l", owners=("alice", " ")),
+    lambda: CatalogueAsset(urn="u", type="t", label="l", owners=("alice", "bob", "alice")),
+    lambda: CatalogueAsset(urn="u", type="t", label="l", owners="alice"),
     lambda: CatalogueTool(urn="u", name=""),
     lambda: CatalogueTool(urn="", name="n"),
 ])
@@ -429,6 +433,31 @@ def test_rows_are_frozen_and_carry_their_defaults():
         tool.name = "other"
     asset = CatalogueAsset(urn="u", type="t", label="l")
     assert asset.tags == () and asset.upstream == () and asset.downstream == ()
+    assert asset.owner is None and asset.owners == ()
+
+
+# ── owners, added 2027-01-01 ────────────────────────────────────────────────────────────────────
+
+
+def test_owners_keep_the_catalogues_order_and_owner_is_the_first():
+    asset = CatalogueAsset(urn="u", type="t", label="l", owners=("carol", "alice", "bob"))
+    assert asset.owners == ("carol", "alice", "bob")
+    assert asset.owner == "carol"
+
+
+def test_owner_and_owners_given_together_agree():
+    asset = CatalogueAsset(urn="u", type="t", label="l", owner="alice", owners=("alice", "bob"))
+    assert (asset.owner, asset.owners) == ("alice", ("alice", "bob"))
+
+
+def test_an_owner_alone_is_never_taken_for_all_the_owners():
+    asset = CatalogueAsset(urn="u", type="t", label="l", owner="alice")
+    assert (asset.owner, asset.owners) == ("alice", ())
+
+
+def test_owners_round_trip_as_json():
+    asset = CatalogueAsset(urn="u", type="t", label="l", owners=("alice", "bob"))
+    assert CatalogueAsset.model_validate_json(asset.model_dump_json()) == asset
 
 
 # ── the remote client ───────────────────────────────────────────────────────────────────────────
@@ -479,6 +508,22 @@ def test_the_client_posts_the_exact_path_and_body(op):
     (request,) = seen
     assert request.method == "POST" and str(request.url) == f"{BASE}/catalogue/{op}"
     assert json.loads(request.content) == {"initiator": ALICE.model_dump(mode="json"), **args}
+
+
+def test_the_client_keeps_every_owner_of_a_search_row_in_order():
+    row = {"urn": "u", "type": "dataset", "label": "l", "owners": ["carol", "alice"]}
+    client, _ = _client(_ok("search", rows=[row]))
+    result = client.search(ALICE, "alpha")
+    assert result.outcome == "answered"
+    (asset,) = result.rows
+    assert (asset.owner, asset.owners) == ("carol", ("carol", "alice"))
+
+
+def test_the_client_fails_a_row_whose_owner_is_not_the_first_of_its_owners():
+    row = {"urn": "u", "type": "dataset", "label": "l", "owner": "alice", "owners": ["carol", "alice"]}
+    client, _ = _client(_ok("search", rows=[row]))
+    result = client.search(ALICE, "alpha")
+    assert result.outcome == "failed" and "search" in result.detail
 
 
 def test_a_trailing_slash_on_base_url_makes_no_double_slash():
