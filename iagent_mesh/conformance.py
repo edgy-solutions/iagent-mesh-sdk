@@ -4933,8 +4933,16 @@ def check_graph_writer_write_record_contract(
     keeps each value's type, and moves the sequence by exactly one per call and not at all on a
     refused call.
 
-    What it cannot prove is that a write failing half-way keeps nothing: no store-neutral way to
-    fail one half-way exists. An implementation proves that in its own tests.
+    Since 2027-01-01 it also proves ``RecordLink.target_clear``: a cleared name is absent from
+    the target afterwards while nothing else on it changes, clearing a name the target never had
+    succeeds, on a target the write creates too, an empty tuple in ``target_properties`` is
+    stored as an empty list and not as a clear, and two links that reach one target by different
+    verbs, one setting what the other clears, are refused before the store is asked, with the
+    target left as it was.
+
+    What it cannot prove is that a write failing half-way keeps nothing, a clear included: no
+    store-neutral way to fail one half-way exists. An implementation proves that in its own
+    tests.
     """
     op = "graph.write_record"
     _refuses_service(op, lambda who: writer.write_record(
@@ -5031,6 +5039,82 @@ def check_graph_writer_write_record_contract(
     if third.watermark != 3:
         _fail(op, f"the sequence is shared by every record that names it, and a refused call "
                   f"must not move it: the next write must carry 3, got {third.watermark!r}")
+
+    # ── target_clear, added 2027-01-01 ──
+    def to(target_id: str, verb: str = "FOR", **kw) -> RecordLink:
+        return RecordLink(verb=verb, target_label=target_label, target_key={"id": target_id},
+                          **kw)
+
+    def target_now(target_id: str, what: str) -> dict:
+        node = read_node(target_label, target_id)
+        if node is None:
+            _fail(op, f"{what}: read_node finds no target {target_id!r}")
+        return dict(node)
+
+    def rest(node: Mapping[str, Any], *cleared: str) -> dict:
+        return {k: v for k, v in node.items() if k not in cleared and v is not None}
+
+    _written(op, "a record that fills a second target", writer.write_record(
+        _CONF_PERSON, label=label, id="r-3", properties={},
+        links=[to("t-2", target_properties={"tag": "set", "domains": ("A", "B"), "keep": "k"})],
+        sequence=sequence))
+    filled = target_now("t-2", "after the write that fills it")
+    _written(op, "a second record that clears 'tag' on the same target, and 'never', which the "
+                 "target never had", writer.write_record(
+        _CONF_PERSON, label=label, id="r-4", properties={},
+        links=[to("t-2", target_clear=("tag", "never"))], sequence=sequence))
+    cleared = target_now("t-2", "after the write that clears 'tag'")
+    if not _cleared(cleared, "tag"):
+        _fail(op, f"a name in target_clear must be absent from the target afterwards; 'tag' "
+                  f"reads {cleared.get('tag')!r}")
+    if not _cleared(cleared, "never"):
+        _fail(op, f"clearing a name the target never had must leave it absent; 'never' reads "
+                  f"{cleared.get('never')!r}")
+    if not _same_strings(cleared.get("domains"), ("A", "B")) or \
+            not _same_value(cleared.get("keep"), "k") or rest(cleared) != rest(filled, "tag"):
+        _fail(op, f"a clear must change nothing else on the target: it read {rest(filled)!r} "
+                  f"before and {rest(cleared)!r} after clearing 'tag'")
+
+    _written(op, "a clear on a target the write creates", writer.write_record(
+        _CONF_PERSON, label=label, id="r-5", properties={},
+        links=[to("t-3", target_properties={"keep": "new"}, target_clear=("tag",))],
+        sequence=sequence))
+    created = target_now("t-3", "after a write that creates its target and clears on it")
+    if not _cleared(created, "tag") or not _same_value(created.get("keep"), "new"):
+        _fail(op, f"a write that creates its target must set target_properties and clear "
+                  f"target_clear on it; it reads {created!r}")
+
+    _written(op, "an empty tuple over a filled list", writer.write_record(
+        _CONF_PERSON, label=label, id="r-3", properties={},
+        links=[to("t-2", target_properties={"domains": ()})], sequence=sequence))
+    emptied = target_now("t-2", "after the write of an empty tuple")
+    if not _same_strings(emptied.get("domains"), ()):
+        _fail(op, f"an empty tuple in target_properties must be stored as an empty list, not "
+                  f"taken for a clear or a leave; 'domains' reads {emptied.get('domains')!r}")
+
+    for why, links in (
+        ("two links to one target by different verbs, one setting what the other clears",
+         [to("t-2", target_properties={"keep": "changed"}),
+          to("t-2", verb="ALSO", target_clear=("keep",))]),
+        ("two links to one target by different verbs, one leaving (None) what the other clears",
+         [to("t-2", target_properties={"keep": None}),
+          to("t-2", verb="ALSO", target_clear=("keep",))]),
+    ):
+        _raises_value_error(op, why, lambda: writer.write_record(
+            _CONF_PERSON, label=label, id="r-x", properties={}, links=links, sequence=sequence))
+    if read_node(label, "r-x") is not None:
+        _fail(op, "a refused write left a node behind")
+    after = target_now("t-2", "after the refused writes")
+    if after != emptied:
+        _fail(op, f"a refused write must leave its target as it was: it read {emptied!r} and "
+                  f"now reads {after!r}")
+
+    last = _written(op, "a write after the clears", writer.write_record(
+        _CONF_PERSON, label=label, id="r-6", properties={}, sequence=sequence))
+    if last.watermark != 8:
+        _fail(op, f"each of the four writes after the third moves the sequence by one and a "
+                  f"refused call not at all: the next write must carry 8, got "
+                  f"{last.watermark!r}")
 
 
 def check_graph_writer_update_records_contract(

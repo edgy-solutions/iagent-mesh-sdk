@@ -2040,8 +2040,21 @@ class RecordLink(BaseModel):
     ``target_properties`` may also hold a tuple of strings (:data:`TargetPropertyValue`), set on
     the target as a list.
 
+    An empty tuple is a value, not a clear: it is stored as an empty list, which a reader can tell
+    from a missing property.
+
     A link is identified by ``(verb, target_label, target_key)`` from its record: writing the
     same record again with the same link updates that link, never a second one beside it.
+
+    TARGET_CLEAR, ADDED 2027-01-01 at sdk-linux's request. The names of properties to remove
+    from the target, in the same transaction as the rest of the record: each is absent
+    afterwards, whatever an earlier record stored. Clearing a property the target does not have
+    is not an error, nor is clearing one on a target this write creates. Nothing else on the
+    target changes. A clear is named per property, so "leave" stays the default and a clear is
+    always written out; ``()`` is the behaviour from before the field existed. A bare string,
+    a blank name, a name given twice, a name also in ``target_key``, and a name also in
+    ``target_properties`` are refused, the last even with ``None``, because one says clear and
+    the other says leave.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -2051,6 +2064,7 @@ class RecordLink(BaseModel):
     target_key: Mapping[str, RecordValue]
     target_properties: Mapping[str, TargetPropertyValue] = Field(default_factory=dict)
     properties: Mapping[str, RecordValue] = Field(default_factory=dict)
+    target_clear: tuple[StrictStr, ...] = ()
 
     @field_validator("verb", "target_label")
     @classmethod
@@ -2072,6 +2086,14 @@ class RecordLink(BaseModel):
         both = sorted(set(self.target_key) & set(self.target_properties))
         if both:
             raise ValueError(f"RecordLink names {both} in both target_key and target_properties")
+        if any(not n.strip() for n in self.target_clear):
+            raise ValueError("RecordLink.target_clear has a blank property name")
+        if len(set(self.target_clear)) != len(self.target_clear):
+            raise ValueError(f"RecordLink.target_clear repeats a name: {list(self.target_clear)}")
+        for where in ("target_key", "target_properties"):
+            both = sorted(set(getattr(self, where)) & set(self.target_clear))
+            if both:
+                raise ValueError(f"RecordLink names {both} in both {where} and target_clear")
         return self
 
 
@@ -2490,7 +2512,9 @@ class MeshGraphWriter(Protocol):
           are set on it, ``None`` clearing a property. ``on_create`` is set only when the node is
           new, so a value such as a creation time survives every later write;
         - each :class:`RecordLink` is merged from the record outward, and its target is created
-          if absent. Links the record already has and this call does not name are left alone;
+          if absent. Its ``target_properties`` are set on the target and its ``target_clear``
+          names removed from it. Links the record already has and this call does not name are
+          left alone;
         - the counter named ``sequence`` moves up by one, and the new value is stored on the
           record as ``watermark``.
 
@@ -2508,8 +2532,12 @@ class MeshGraphWriter(Protocol):
         Raises ``ValueError``, before the store is asked, when ``label``, ``id`` or ``sequence`` is
         blank; when a property name is blank or one of :data:`RECORD_RESERVED_PROPERTIES`; when
         a value is not a :data:`RecordValue`; when a name is in both ``properties`` and
-        ``on_create``; when an entry of ``links`` is not a :class:`RecordLink`; or when two links
-        share ``(verb, target_label, target_key)``.
+        ``on_create``; when an entry of ``links`` is not a :class:`RecordLink`; when two links
+        share ``(verb, target_label, target_key)``; or when two links reach the same target,
+        ``(target_label, target_key)``, by different verbs and one names in ``target_clear`` a
+        property the other names in ``target_properties``, with ``None`` as with a value (added
+        2027-01-01). A clear is part of the one transaction: on ``failed`` or ``unreachable``
+        nothing is cleared.
         """
 
     def update_records(

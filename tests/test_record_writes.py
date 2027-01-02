@@ -1,6 +1,7 @@
 """Batch 1 of sdk-linux's missing methods (2026-12-28): `write_record`, `update_records`,
 `delete_node_if_unlinked` and `delete_links` on `MeshGraphWriter`, `list_mine` on
-`MeshArtifacts`, and the `count` and `watermark` fields on `MeshWriteResult`.
+`MeshArtifacts`, and the `count` and `watermark` fields on `MeshWriteResult`. Batch 6
+(2027-01-01) adds `RecordLink.target_clear`, at sdk-linux's request.
 
 An in-memory store implements all five and passes every new conformance check. Each check is
 then run against a copy with one defect, and must fail; a check that passes a broken store
@@ -182,6 +183,7 @@ class Writer:
         ident = [(l.verb, l.target_label, tuple(sorted(l.target_key.items()))) for l in links]
         if len(set(ident)) != len(ident):
             raise ValueError("two links share one identity")
+        self._refuse_set_and_clear(links)
         watermark = self.s._step(sequence)  # THE COUNTER moves first
         node, new = self.s._upsert(label, id)
         if new:
@@ -190,10 +192,24 @@ class Writer:
         for l in links:
             t = self.s._target(l.target_label, l.target_key)
             self.s._set(self.s.nodes[t], l.target_properties, keep_on_none=True)
+            for name in l.target_clear:
+                self.s.nodes[t].pop(name, None)
             edge = self.s.links.setdefault(((label, id), l.verb, t), {})
             self.s._set(edge, l.properties)
         node["watermark"] = watermark
         return MeshWriteResult.written(watermark=watermark)
+
+    def _refuse_set_and_clear(self, links) -> None:
+        """Rule 6 of batch 6: two links reaching one target, one naming in target_properties
+        (None too) what the other clears. One link cannot do it alone: RecordLink refuses it."""
+        named: dict[tuple, tuple[set, set]] = {}
+        for l in links:
+            sets, clears = named.setdefault(
+                (l.target_label, tuple(sorted(l.target_key.items()))), (set(), set()))
+            sets.update(l.target_properties)
+            clears.update(l.target_clear)
+        if any(sets & clears for sets, clears in named.values()):
+            raise ValueError("two links to one target, one setting what the other clears")
 
     def _update_args(self, label, equals, set_, append, only_if_absent, only_if_present,
                      sequence):
@@ -548,6 +564,83 @@ class MovesOnRefusal(Writer):
         return super().write_record(initiator, links=links, sequence=sequence, **kw)
 
 
+class IgnoresTargetClear(Writer):
+    """Writes every link as if target_clear were empty: the store from before batch 6."""
+
+    def write_record(self, initiator, *, links=(), **kw):
+        kept = [l.model_copy(update={"target_clear": ()}) if isinstance(l, RecordLink) else l
+                for l in links]
+        return super().write_record(initiator, links=kept, **kw)
+
+
+class ReplacesTheTarget(Writer):
+    """Clears by writing the target afresh from its key and this link's values, which drops
+    every other value an earlier record stored on it."""
+
+    def write_record(self, initiator, *, links=(), **kw):
+        out = super().write_record(initiator, links=links, **kw)
+        for l in links:
+            if l.target_clear:
+                node = self.s.nodes[self.s._target(l.target_label, l.target_key)]
+                kept = {k: node[k] for k in ("id", *l.target_key)}
+                node.clear()
+                node.update(kept)
+                self.s._set(node, l.target_properties, keep_on_none=True)
+        return out
+
+
+class EmptyTupleClears(Writer):
+    """Takes an empty tuple in target_properties for a clear."""
+
+    def write_record(self, initiator, *, links=(), **kw):
+        out = super().write_record(initiator, links=links, **kw)
+        for l in links:
+            node = self.s.nodes[self.s._target(l.target_label, l.target_key)]
+            for k, v in l.target_properties.items():
+                if v == ():
+                    node.pop(k, None)
+        return out
+
+
+class FailsOnAnAbsentClear(Writer):
+    """Fails a write that clears a name the target does not hold."""
+
+    def write_record(self, initiator, *, links=(), **kw):
+        for l in links:
+            if not isinstance(l, RecordLink):
+                continue
+            node = self.s.nodes.get((l.target_label, l.target_key.get("id")), {})
+            if any(n not in node for n in l.target_clear):
+                return MeshWriteResult.failed("the store reports no such property")
+        return super().write_record(initiator, links=links, **kw)
+
+
+class AllowsSetAndClear(Writer):
+    """Lets one link set what another clears on the same target, last link winning."""
+
+    def _refuse_set_and_clear(self, links) -> None:
+        return None
+
+
+class RefusesOnlyAValue(Writer):
+    """Refuses a set against a clear, but takes a None against a clear for no conflict."""
+
+    def _refuse_set_and_clear(self, links) -> None:
+        super()._refuse_set_and_clear([l.model_copy(update={"target_properties": {
+            k: v for k, v in l.target_properties.items() if v is not None}}) for l in links])
+
+
+class ClearsBeforeRefusing(Writer):
+    """Applies each link's clear to the target it already has, and only then refuses."""
+
+    def _refuse_set_and_clear(self, links) -> None:
+        for l in links:
+            node = self.s.nodes.get((l.target_label, l.target_key.get("id")))
+            for name in l.target_clear if node is not None else ():
+                node.pop(name, None)
+        super()._refuse_set_and_clear(links)
+
+
 class WatermarkOnNoMatch(Writer):
     """Reports the sequence's current number when nothing matched, without moving it."""
 
@@ -566,6 +659,13 @@ class WatermarkOnNoMatch(Writer):
     (ClearsTargetOnNone, 0, "must leave the target's value; 'tag' reads None"),
     (ClearsListTargetOnNone, 0, "a later None must leave it; 'domains' reads None"),
     (MovesOnRefusal, 0, "the next write must carry 3"),
+    (IgnoresTargetClear, 0, "must be absent from the target afterwards; 'tag' reads 'set'"),
+    (ReplacesTheTarget, 0, "a clear must change nothing else on the target"),
+    (EmptyTupleClears, 0, "must be stored as an empty list, not taken for a clear"),
+    (FailsOnAnAbsentClear, 0, "'never', which the target never had: outcome='failed'"),
+    (AllowsSetAndClear, 0, "one setting what the other clears: must raise ValueError"),
+    (RefusesOnlyAValue, 0, "one leaving \\(None\\) what the other clears: must raise ValueError"),
+    (ClearsBeforeRefusing, 0, "a refused write must leave its target as it was"),
     (MovesOnNoMatch, 1, "watermark=6"),
     (WatermarkOnNoMatch, 1, "must match nothing \\(only_if_absent\\) and carry no watermark"),
     (DeletesLinked, 2, "incoming link must stay"),
@@ -625,6 +725,45 @@ def test_record_link_refuses_what_cannot_be_merged():
     ):
         with pytest.raises(ValidationError):
             RecordLink(**bad)
+
+
+def test_target_clear_is_empty_by_default_and_keeps_the_names_in_order():
+    link = RecordLink(verb="V", target_label="S", target_key={"k": 1})
+    assert link.target_clear == ()
+    link = RecordLink(verb="V", target_label="S", target_key={"k": 1}, target_clear=["b", "a"])
+    assert link.target_clear == ("b", "a")
+
+
+@pytest.mark.parametrize("bad,why", [
+    (dict(target_clear="tag"), "valid tuple"),
+    (dict(target_clear=(1,)), "valid string"),
+    (dict(target_clear=(" ",)), "blank property name"),
+    (dict(target_clear=("a", "a")), "repeats a name"),
+    (dict(target_clear=("k",)), "both target_key and target_clear"),
+    (dict(target_clear=("t",), target_properties={"t": "v"}), "both target_properties and "),
+    (dict(target_clear=("t",), target_properties={"t": None}), "both target_properties and "),
+])
+def test_target_clear_refuses_a_name_it_cannot_clear_unambiguously(bad, why):
+    with pytest.raises(ValueError, match=why):
+        RecordLink(verb="V", target_label="S", target_key={"k": 1}, **bad)
+
+
+def test_two_links_to_one_target_may_set_one_name_and_clear_another():
+    store = Store()
+    writer = Writer(store)
+
+    def to(verb, **kw):
+        return RecordLink(verb=verb, target_label="T", target_key={"id": "t"}, **kw)
+
+    writer.write_record(OWNER, label="R", id="r", properties={}, sequence="s",
+                        links=[to("A", target_properties={"x": "1", "y": "2"})])
+    writer.write_record(OWNER, label="R", id="r", properties={}, sequence="s",
+                        links=[to("A", target_properties={"x": "3"}),
+                               to("B", target_clear=("y",))])
+    assert store.read_node("T", "t") == {"id": "t", "x": "3"}
+    writer.write_record(OWNER, label="R", id="r", properties={}, sequence="s",
+                        links=[to("A", target_clear=("x",)), to("B", target_clear=("x",))])
+    assert store.read_node("T", "t") == {"id": "t"}
 
 
 def test_target_properties_take_a_list_of_strings_and_nothing_else_does():
