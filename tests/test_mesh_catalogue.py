@@ -524,6 +524,8 @@ def test_the_client_fails_a_row_whose_owner_is_not_the_first_of_its_owners():
     client, _ = _client(_ok("search", rows=[row]))
     result = client.search(ALICE, "alpha")
     assert result.outcome == "failed" and "search" in result.detail
+    # saf, 2027-01-02: a failure detail names no owner, as no row's values are echoed there.
+    assert not any(name in result.detail for name in ("alice", "carol"))
 
 
 def test_a_trailing_slash_on_base_url_makes_no_double_slash():

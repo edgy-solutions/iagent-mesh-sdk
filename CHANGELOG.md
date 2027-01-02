@@ -6,6 +6,16 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
+## Unreleased
+
+- `RecordLink.target_clear`, at sdk-linux's request: the names of properties to remove from the target, in the same transaction as the rest of the record.
+  A cleared name is absent afterwards and nothing else on the target changes. Clearing a name the target does not have is fine.
+  The default `()` keeps today's behaviour, and `None` in `target_properties` still leaves the target's value.
+  `RecordLink` refuses a bare string, a blank or repeated name, and a name also in `target_key` or `target_properties`, even with `None`.
+- `write_record` refuses, before the store is asked, two links that reach one target by different verbs when one sets or leaves what the other clears.
+- An empty tuple in `target_properties` is stored as an empty list, not as a clear; this is now stated and checked.
+- `check_graph_writer_write_record_contract` checks all of the above. An implementation that ignores `target_clear` now fails it.
+
 ## 0.9.39 — released 2027-01-02
 
 - `MeshResult.completeness`, at saf's request: `"complete"`, `"truncated"` or `"unknown"`, the default.

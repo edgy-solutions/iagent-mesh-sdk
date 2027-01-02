@@ -1400,7 +1400,10 @@ caller's own mappings.
   (`None` clears); sets `on_create` only when the node is new; merges each `RecordLink` from the
   record outward, creating its target if absent; moves the counter `sequence` up by one and
   stores the new value as the record's `watermark`. Returns `written(watermark=w)`. On `failed`
-  or `unreachable` nothing of the call is kept.
+  or `unreachable` nothing of the call is kept, a clear included. Two links that reach the same
+  target, `(target_label, target_key)`, by different verbs are refused with `ValueError`, before
+  the store is asked, when one names in `target_clear` what the other names in
+  `target_properties`, with `None` as with a value.
 - `update_records(initiator, *, label, equals, set={}, append={}, only_if_absent=(),
   only_if_present=(), sequence)`, in one transaction: every `label` record whose properties equal
   `equals`, with each `only_if_absent` name unset and each `only_if_present` name set, gets `set`
@@ -1414,13 +1417,21 @@ caller's own mappings.
   matching `source` to one matching `target`, and never a node. Returns `written(count=n)`; `n`
   of 0 is a replay with nothing left to do.
 
-`RecordLink(verb, target_label, target_key, target_properties={}, properties={})`: the target is
+`RecordLink(verb, target_label, target_key, target_properties={}, properties={}, target_clear=())`: the target is
 the `target_label` node whose properties equal `target_key` (`{"id": x}` names the node
 `write_node` writes at `(target_label, x)`). `target_properties` are set on the target, where
 `None` leaves the target's value, because a target is shared by many records. They may also hold
 a tuple of strings (`TargetPropertyValue`), such as the domains an actor is entitled to; `properties` are
 set on the link, where `None` clears. A link is identified by `(verb, target_label, target_key)`,
-so writing it again updates it.
+so writing it again updates it. An empty tuple in `target_properties` is stored as an empty list,
+not as a clear.
+
+`target_clear` (added 2027-01-01) names the properties removed from the target in the same
+transaction. Each is absent afterwards, whatever an earlier record stored, and nothing else on the
+target changes. Clearing a name the target does not have is not an error, on a target the write
+creates too. A clear is named per property, so "leave" stays the default. `RecordLink` refuses a
+bare string, a blank name, a name given twice, and a name also in `target_key` or in
+`target_properties`, the last even with `None`, because one says clear and the other leave.
 
 `NodeMatch(labels, equals={}, one_of={})`: a node carrying every label, every `equals` value, and
 for each `one_of` property one of the values listed (an empty list matches no node). It needs at
