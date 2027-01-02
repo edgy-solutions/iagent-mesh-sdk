@@ -6,7 +6,7 @@ log` and `sessions/` for that history. Versions are `pyproject.toml`'s `version`
 `master` at the tag named below, never a lane branch's own (lane branches do not bump their own
 version field — it stays at the value it forked from until a release ceremony runs on `master`).
 
-## Unreleased
+## 0.9.39 — released 2027-01-02
 
 - `MeshResult.completeness`, at saf's request: `"complete"`, `"truncated"` or `"unknown"`, the default.
   It says whether a reply is all a bounded read could find.
